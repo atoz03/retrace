@@ -89,12 +89,13 @@ project = (root/'project.yml').read_text()
 version = re.search(r'MARKETING_VERSION:\s*"?([^"\s]+)', project).group(1)
 build = re.search(r'CURRENT_PROJECT_VERSION:\s*"?([^"\s]+)', project).group(1)
 info.update(CFBundleIdentifier='io.retrace.app.dev', CFBundleExecutable='Retrace Dev',
-            CFBundleName='Retrace Dev', CFBundleDisplayName='Retrace Dev', CFBundlePackageType='APPL',
+            CFBundleName='Retrace', CFBundleDisplayName='Retrace', CFBundlePackageType='APPL',
             CFBundleShortVersionString=version, CFBundleVersion=build, CFBundleIconFile='AppIcon',
             CFBundleDevelopmentRegion='en', CFBundleLocalizations=['en', 'zh-Hans'],
-            RetraceIsDevBuild=True, SUEnableAutomaticChecks=False, SUAutomaticallyUpdate=False,
+            RetraceIsDevBuild=False, RetraceBuildConfig='Release', RetraceForkName='atoz03/retrace',
+            SUEnableAutomaticChecks=False, SUAutomaticallyUpdate=False,
             RetraceGitBranch=subprocess.check_output(['git','branch','--show-current'],text=True).strip(),
-            RetraceGitCommit=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
+            RetraceGitCommit=subprocess.check_output(['git','rev-parse','--short','HEAD'],text=True).strip(),
             RetraceGitCommitFull=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
             RetraceLocalChangesIncluded=bool(subprocess.check_output(['git','status','--porcelain'],text=True).strip()),
             CFBundleURLTypes=[{'CFBundleURLName':'io.retrace.app.dev','CFBundleURLSchemes':['retrace-dev']}])
