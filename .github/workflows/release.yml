@@ -1,0 +1,225 @@
+name: Release Retrace-Lite (macOS arm64)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. 1.0.0; defaults to project.yml MARKETING_VERSION)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build Lean macOS DMG (arm64)
+    runs-on: macos-15
+    env:
+      RETRACE_PROFILE: lean
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version metadata
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${{ github.event.inputs.version }}" ]]; then
+            VERSION="${{ github.event.inputs.version }}"
+            TAG="v${VERSION#v}"
+            VERSION="${VERSION#v}"
+          elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+          else
+            VERSION="$(python3 -c 'import pathlib, re; print(re.search(r"MARKETING_VERSION:\s*\"?([^\"\s]+)", pathlib.Path("project.yml").read_text()).group(1))')"
+            TAG="v${VERSION}"
+          fi
+          BUILD_NUM="$(python3 -c 'import pathlib, re; print(re.search(r"CURRENT_PROJECT_VERSION:\s*\"?([^\"\s]+)", pathlib.Path("project.yml").read_text()).group(1))')"
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          FULL_SHA="$(git rev-parse HEAD)"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "build=${BUILD_NUM}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "full_sha=${FULL_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release: ${TAG} (version=${VERSION}, build=${BUILD_NUM}, sha=${SHORT_SHA})"
+
+      - name: Build lean release binaries (SwiftPM)
+        run: |
+          swift --version
+          swift build -c release --disable-sandbox --manifest-cache none
+
+      - name: Package Retrace.app bundle
+        env:
+          REL_VERSION: ${{ steps.meta.outputs.version }}
+          REL_BUILD: ${{ steps.meta.outputs.build }}
+          REL_SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+          REL_FULL_SHA: ${{ steps.meta.outputs.full_sha }}
+          REL_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          BIN_PATH="$(swift build -c release --manifest-cache none --show-bin-path)"
+          rm -rf dist
+          mkdir -p dist/dmg-stage
+
+          python3 - "$PWD" "$BIN_PATH" "$PWD/dist/dmg-stage" <<'PY'
+          import os, pathlib, plistlib, shutil, sys
+
+          root, binaries, stage = map(pathlib.Path, sys.argv[1:4])
+          contents = stage / 'Retrace.app' / 'Contents'
+          (contents / 'MacOS').mkdir(parents=True)
+          (contents / 'Resources').mkdir()
+          (contents / 'Frameworks').mkdir()
+          (contents / 'Library' / 'Helpers').mkdir(parents=True)
+          (contents / 'Library' / 'LaunchAgents').mkdir()
+
+          shutil.copy2(binaries / 'Retrace', contents / 'MacOS' / 'Retrace')
+          shutil.copy2(binaries / 'RetraceCLI', contents / 'MacOS' / 'RetraceCLI')
+          shutil.copy2(binaries / 'RetraceCrashRecoveryHelper', contents / 'Library' / 'Helpers' / 'RetraceCrashRecoveryHelper')
+
+          for bundle_name in ['Retrace_Retrace.bundle', 'Retrace_Search.bundle']:
+              shutil.copytree(binaries / bundle_name, contents / 'Resources' / bundle_name, symlinks=True)
+
+          for lproj in (root / 'UI' / 'Resources').glob('*.lproj'):
+              shutil.copytree(lproj, contents / 'Resources' / lproj.name, symlinks=True)
+
+          shutil.copy2(root / 'THIRD_PARTY_NOTICES.md', contents / 'Resources' / 'THIRD_PARTY_NOTICES.md')
+          shutil.copy2(root / 'AppIcon.icns', contents / 'Resources' / 'AppIcon.icns')
+          shutil.copy2(
+              root / 'UI' / 'LaunchAgents' / 'io.retrace.app.crash-recovery.plist',
+              contents / 'Library' / 'LaunchAgents' / 'io.retrace.app.crash-recovery.plist',
+          )
+
+          framework = next((root / '.build' / 'artifacts').rglob('Sparkle.framework'))
+          shutil.copytree(framework, contents / 'Frameworks' / 'Sparkle.framework', symlinks=True)
+
+          with (root / 'UI' / 'Info.plist').open('rb') as f:
+              info = plistlib.load(f)
+          info = {k: v for k, v in info.items() if not (isinstance(v, str) and '$(' in v)}
+          info.update(
+              CFBundleIdentifier='io.retrace.app',
+              CFBundleExecutable='Retrace',
+              CFBundleName='Retrace',
+              CFBundleDisplayName='Retrace',
+              CFBundlePackageType='APPL',
+              CFBundleShortVersionString=os.environ['REL_VERSION'],
+              CFBundleVersion=os.environ['REL_BUILD'],
+              CFBundleIconFile='AppIcon',
+              CFBundleDevelopmentRegion='en',
+              CFBundleLocalizations=['en', 'zh-Hans'],
+              RetraceVersion=os.environ['REL_VERSION'],
+              RetraceBuildNumber=os.environ['REL_BUILD'],
+              RetraceIsDevBuild=False,
+              RetraceBuildConfig='Release',
+              RetraceForkName=os.environ['REL_REPO'],
+              RetraceGitCommit=os.environ['REL_SHORT_SHA'],
+              RetraceGitCommitFull=os.environ['REL_FULL_SHA'],
+              RetraceGitBranch='main',
+              RetraceLocalChangesIncluded=False,
+              SUEnableAutomaticChecks=False,
+              SUAutomaticallyUpdate=False,
+          )
+          with (contents / 'Info.plist').open('wb') as f:
+              plistlib.dump(info, f)
+          PY
+
+          install_name_tool -add_rpath @executable_path/../Frameworks "dist/dmg-stage/Retrace.app/Contents/MacOS/Retrace"
+          install_name_tool -add_rpath @executable_path/../Frameworks "dist/dmg-stage/Retrace.app/Contents/MacOS/RetraceCLI"
+
+          while IFS= read -r -d '' binary; do
+            if /usr/bin/file -b "$binary" | /usr/bin/grep -q 'Mach-O'; then
+              strip -x -T "$binary" || true
+            fi
+          done < <(/usr/bin/find "dist/dmg-stage/Retrace.app/Contents/MacOS" \
+            "dist/dmg-stage/Retrace.app/Contents/Library/Helpers" \
+            "dist/dmg-stage/Retrace.app/Contents/Frameworks" -type f -print0)
+
+      - name: Sign Retrace.app
+        env:
+          CERT_P12_BASE64: ${{ secrets.APPLE_SIGNING_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.APPLE_SIGNING_CERT_PASSWORD }}
+          SIGN_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          APP="dist/dmg-stage/Retrace.app"
+          if [[ -n "${CERT_P12_BASE64:-}" && -n "${CERT_PASSWORD:-}" && -n "${SIGN_IDENTITY:-}" ]]; then
+            KEYCHAIN="$RUNNER_TEMP/release-signing.keychain-db"
+            security create-keychain -p "$CERT_PASSWORD" "$KEYCHAIN"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN"
+            security unlock-keychain -p "$CERT_PASSWORD" "$KEYCHAIN"
+            echo "$CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+            security import "$RUNNER_TEMP/cert.p12" -P "$CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+            security list-keychains -d user -s "$KEYCHAIN"
+            rm -f "$RUNNER_TEMP/cert.p12"
+            codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP/Contents/Library/Helpers/RetraceCrashRecoveryHelper"
+            codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP/Contents/MacOS/RetraceCLI"
+            codesign --force --deep --options runtime --timestamp --entitlements UI/Retrace.entitlements --sign "$SIGN_IDENTITY" "$APP"
+          else
+            echo "No Developer ID certificate secrets configured; applying ad-hoc signature."
+            codesign --force --sign - "$APP/Contents/Library/Helpers/RetraceCrashRecoveryHelper"
+            codesign --force --sign - "$APP/Contents/MacOS/RetraceCLI"
+            codesign --force --deep --entitlements UI/Retrace.entitlements --sign - "$APP"
+          fi
+          codesign --verify --deep --strict "$APP"
+
+      - name: Verify lean bundle guards
+        run: |
+          python3 scripts/check_lean_bundle.py "dist/dmg-stage/Retrace.app"
+          python3 scripts/check_no_bundled_models.py "dist/dmg-stage/Retrace.app"
+          du -sh "dist/dmg-stage/Retrace.app"
+
+      - name: Create DMG and checksum
+        env:
+          REL_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          ln -s /Applications dist/dmg-stage/Applications
+          DMG="dist/Retrace-v${REL_VERSION}-arm64.dmg"
+          hdiutil create -volname "Retrace" -srcfolder dist/dmg-stage -ov -format ULFO "$DMG"
+          shasum -a 256 "$DMG" > "${DMG}.sha256"
+          ls -lh "$DMG" "${DMG}.sha256"
+          cat "${DMG}.sha256"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REL_TAG: ${{ steps.meta.outputs.tag }}
+          REL_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          DMG="dist/Retrace-v${REL_VERSION}-arm64.dmg"
+          SHA="${DMG}.sha256"
+          python3 - <<'PY'
+          import os, pathlib
+          tag = os.environ["REL_TAG"]
+          notes = f"""## Retrace-Lite {tag} (macOS Apple Silicon)
+
+          - **Lean bundle (~40 MiB)**: strips optional Smart Search / Ettin runtimes (on-demand plugin pack supported under `<library>/plugins/SmartSearch/`).
+          - **Event-driven capture & AX-first text**: captures on app/window switch, click, typing pause, scroll settle, clipboard change, and adaptive heartbeat; reads macOS Accessibility tree first with Vision OCR fallback.
+          - **Chinese (zh-Hans) support**: Simplified Chinese UI localization, `zh-Hans,en-US` OCR, and CJK bigram FTS5 search.
+          - **Hybrid storage & external drive support**: 1x HEIC hot tier with idle AC compaction to 1x HEVC (6 Mbps), 30-day pixel retention (text kept indefinitely), 10 GB default cap, and safe external APFS drive handling.
+          - **AI Agent access**: bundled `RetraceCLI` with JSON output, stdio `retrace mcp`, and read-only `retrace sql`.
+
+          > **Note (ad-hoc signed builds)**: If macOS Gatekeeper blocks first launch when built without an Apple Developer ID certificate, run:
+          > ```bash
+          > xattr -cr /Applications/Retrace.app
+          > ```
+          """
+          lines = [line[10:] if line.startswith("          ") else line for line in notes.splitlines()]
+          pathlib.Path("dist/release-notes.md").write_text("\n".join(lines).strip() + "\n")
+          PY
+          if gh release view "${REL_TAG}" >/dev/null 2>&1; then
+            gh release upload "${REL_TAG}" "$DMG" "$SHA" --clobber
+            gh release edit "${REL_TAG}" --title "Retrace ${REL_TAG}" --notes-file dist/release-notes.md
+          else
+            gh release create "${REL_TAG}" "$DMG" "$SHA" --title "Retrace ${REL_TAG}" --notes-file dist/release-notes.md
+          fi
