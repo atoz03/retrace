@@ -140,8 +140,8 @@ struct CaptureSchedulingConfiguration: Sendable {
 
     static let production = CaptureSchedulingConfiguration(
         minimumInterCaptureInterval: 1.0,
-        mouseClickSettleDelay: 0.15,
-        windowChangeSettleDelay: 0.15,
+        mouseClickSettleDelay: 0.35,
+        windowChangeSettleDelay: 0.35,
         startWithImmediateIntervalCapture: true
     )
 }

@@ -335,6 +335,15 @@
 "Smarter Search" = "智能语义搜索";
 "OPTIONAL PLUGIN" = "可选插件";
 "Plugin folder" = "插件目录";
+"Install Plugin" = "安装插件";
+"Uninstall" = "卸载";
+"Downloading Smart Search plugin…" = "正在下载智能语义搜索插件…";
+"Extracting plugin…" = "正在解压安装插件…";
+"Library drive is not connected." = "存储库所在磁盘未连接。";
+"Plugin checksum mismatch." = "插件校验和不匹配。";
+"Failed to extract plugin archive." = "解压插件包失败。";
+"Plugin executable missing from archive." = "插件包中缺少可执行文件。";
+"Install failed:" = "安装失败：";
 "Search by meaning" = "按语义搜索";
 "Find recordings by what you remember, beyond exact words. Runs entirely on your Mac." = "按印象描述查找记录，不局限于精确字词，全程在本地运行。";
 "Improve relevance with a local reranker" = "使用本地重排模型提升相关性";

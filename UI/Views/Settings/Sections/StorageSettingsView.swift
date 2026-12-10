@@ -12,13 +12,18 @@ import Carbon
 import UniformTypeIdentifiers
 
 extension SettingsView {
+    private var shouldShowRewindDataCard: Bool {
+        useRewindData || FileManager.default.fileExists(atPath: AppPaths.rewindDBPath)
+    }
+
     var storageSettings: some View {
         VStack(alignment: .leading, spacing: 20) {
             libraryDriveCard
             screenImagesCard
-            rewindDataCard
-            databaseLocationsCard
             retentionPolicyCard
+            if shouldShowRewindDataCard {
+                rewindDataCard
+            }
         }
     }
 

@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 #if canImport(Security)
 import Security
 #endif
@@ -28,11 +29,57 @@ public enum SmartSearchPlugin {
         directoryURL.appendingPathComponent("Runtime/RetraceRerankerHelper")
     }
 
-    /// `url` when an executable is there and is signed by this app's team; nil otherwise.
+    public static let pluginArchiveURL = URL(
+        string: "https://github.com/atoz03/retrace/releases/latest/download/Retrace-SmartSearch-Plugin-arm64.tar.gz"
+    )!
+
+    public static let pluginChecksumURL = URL(
+        string: "https://github.com/atoz03/retrace/releases/latest/download/Retrace-SmartSearch-Plugin-arm64.tar.gz.sha256"
+    )!
+
+    private static let trustedHashesDefaultsKey = "smartSearchTrustedPluginSHA256"
+
+    /// Records the SHA-256 digest of a plugin executable installed via the in-app installer
+    /// in the app's private UserDefaults domain (so ad-hoc builds can verify integrity safely).
+    public static func recordTrustedExecutable(_ url: URL) throws {
+        let digest = try sha256Hex(of: url)
+        let defaults = UserDefaults(suiteName: AppPaths.settingsSuiteName) ?? .standard
+        var map = defaults.dictionary(forKey: trustedHashesDefaultsKey) as? [String: String] ?? [:]
+        map[url.lastPathComponent] = digest
+        defaults.set(map, forKey: trustedHashesDefaultsKey)
+    }
+
+    /// Clears any recorded in-app installed plugin hashes (e.g. on uninstall).
+    public static func clearTrustedExecutableHashes() {
+        let defaults = UserDefaults(suiteName: AppPaths.settingsSuiteName) ?? .standard
+        defaults.removeObject(forKey: trustedHashesDefaultsKey)
+    }
+
+    public static func sha256Hex(of url: URL) throws -> String {
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        let digest = SHA256.hash(data: data)
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func matchesRecordedTrustedHash(_ url: URL) -> Bool {
+        let defaults = UserDefaults(suiteName: AppPaths.settingsSuiteName) ?? .standard
+        guard let map = defaults.dictionary(forKey: trustedHashesDefaultsKey) as? [String: String],
+              let expected = map[url.lastPathComponent],
+              !expected.isEmpty,
+              let actual = try? sha256Hex(of: url) else {
+            return false
+        }
+        return actual.lowercased() == expected.lowercased()
+    }
+
+    /// `url` when an executable is there and is signed by this app's team (or matches a hash recorded by the
+    /// in-app plugin installer); nil otherwise.
     public static func trustedExecutable(at url: URL) -> URL? {
-        guard FileManager.default.isExecutableFile(atPath: url.path),
-              isSignedBySameTeam(url, teamIdentifier: currentTeamIdentifier) else { return nil }
-        return url
+        guard FileManager.default.isExecutableFile(atPath: url.path) else { return nil }
+        if isSignedBySameTeam(url, teamIdentifier: currentTeamIdentifier) || matchesRecordedTrustedHash(url) {
+            return url
+        }
+        return nil
     }
 
     /// The running app's team, or nil for an unsigned or ad-hoc signed build, which then trusts no plugin.

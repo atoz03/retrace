@@ -189,6 +189,23 @@ jobs:
           ls -lh "$DMG" "${DMG}.sha256"
           cat "${DMG}.sha256"
 
+      - name: Build Smart Search plugin pack (RetraceEmbeddingHelper)
+        run: |
+          set -euo pipefail
+          if ! command -v cmake >/dev/null 2>&1; then
+            brew install cmake
+          fi
+          scripts/build_llama_embedding.sh
+          RETRACE_PROFILE=full swift build -c release --disable-sandbox --manifest-cache none --product RetraceEmbeddingHelper
+          FULL_BIN="$(RETRACE_PROFILE=full swift build -c release --manifest-cache none --show-bin-path)"
+          mkdir -p dist/plugin-stage
+          cp "$FULL_BIN/RetraceEmbeddingHelper" dist/plugin-stage/RetraceEmbeddingHelper
+          strip -x -T dist/plugin-stage/RetraceEmbeddingHelper || true
+          codesign --force --sign - dist/plugin-stage/RetraceEmbeddingHelper
+          tar -czf dist/Retrace-SmartSearch-Plugin-arm64.tar.gz -C dist/plugin-stage RetraceEmbeddingHelper
+          shasum -a 256 dist/Retrace-SmartSearch-Plugin-arm64.tar.gz > dist/Retrace-SmartSearch-Plugin-arm64.tar.gz.sha256
+          ls -lh dist/Retrace-SmartSearch-Plugin-arm64.tar.gz*
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -198,14 +215,16 @@ jobs:
           set -euo pipefail
           DMG="dist/Retrace-v${REL_VERSION}-arm64.dmg"
           SHA="${DMG}.sha256"
+          PLUGIN="dist/Retrace-SmartSearch-Plugin-arm64.tar.gz"
+          PLUGIN_SHA="${PLUGIN}.sha256"
           python3 - <<'PY'
           import os, pathlib
           tag = os.environ["REL_TAG"]
           notes = f"""## Retrace-Lite {tag} (macOS Apple Silicon)
 
-          - **Lean bundle (~40 MiB)**: strips optional Smart Search / Ettin runtimes (on-demand plugin pack supported under `<library>/plugins/SmartSearch/`).
+          - **Lean bundle (~40 MiB)**: strips optional Smart Search / Ettin runtimes; install the Smart Search plugin on demand with one click in Settings → Advanced.
           - **Event-driven capture & AX-first text**: captures on app/window switch, click, typing pause, scroll settle, clipboard change, and adaptive heartbeat; reads macOS Accessibility tree first with Vision OCR fallback.
-          - **Chinese (zh-Hans) support**: Simplified Chinese UI localization, `zh-Hans,en-US` OCR, and CJK bigram FTS5 search.
+          - **Chinese (zh-Hans) support**: Simplified Chinese UI localization, `zh-Hans,en-US` OCR, CJK bigram FTS5 search, Chinese font picker, and in-app language switcher.
           - **Hybrid storage & external drive support**: 1x HEIC hot tier with idle AC compaction to 1x HEVC (6 Mbps), 30-day pixel retention (text kept indefinitely), 10 GB default cap, and safe external APFS drive handling.
           - **AI Agent access**: bundled `RetraceCLI` with JSON output, stdio `retrace mcp`, and read-only `retrace sql`.
 
@@ -218,8 +237,8 @@ jobs:
           pathlib.Path("dist/release-notes.md").write_text("\n".join(lines).strip() + "\n")
           PY
           if gh release view "${REL_TAG}" >/dev/null 2>&1; then
-            gh release upload "${REL_TAG}" "$DMG" "$SHA" --clobber
+            gh release upload "${REL_TAG}" "$DMG" "$SHA" "$PLUGIN" "$PLUGIN_SHA" --clobber
             gh release edit "${REL_TAG}" --title "Retrace ${REL_TAG}" --notes-file dist/release-notes.md
           else
-            gh release create "${REL_TAG}" "$DMG" "$SHA" --title "Retrace ${REL_TAG}" --notes-file dist/release-notes.md
+            gh release create "${REL_TAG}" "$DMG" "$SHA" "$PLUGIN" "$PLUGIN_SHA" --title "Retrace ${REL_TAG}" --notes-file dist/release-notes.md
           fi

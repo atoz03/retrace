@@ -228,7 +228,6 @@ extension SettingsView {
                 }
                 lastObservedStorageEstimateRange = newRange
             }
-            .animation(.easeInOut(duration: 0.2), value: shellViewModel.selectedTab)
             .animation(.easeInOut(duration: 0.18), value: storageEstimateDeltaDirection)
         }
     }
