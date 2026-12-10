@@ -88,7 +88,7 @@ struct SmarterSearchConfirmation: View {
                                         } ?? "Not enough history yet")
                                         if let baseline = details.monthlyRecordingBytes,
                                            let percent = details.monthlyStorageIncreasePercent {
-                                            Text("You currently use \((Double(baseline) / 1_000_000_000).formatted(.number.precision(.fractionLength(1)))) GB/month. This adds \(percent.formatted(.number.precision(.fractionLength(0...1))))%.")
+                                            Text(L10nFormat("You currently use %@ GB/month. This adds %@%%.", (Double(baseline) / 1_000_000_000).formatted(.number.precision(.fractionLength(1))), percent.formatted(.number.precision(.fractionLength(0...1)))))
                                                 .font(.retraceCaption2).foregroundColor(.retraceSecondary)
                                                 .help("Current recording storage is estimated from the last seven days, as on the Dashboard.")
                                         }
@@ -152,7 +152,7 @@ struct SmarterSearchConfirmation: View {
         }
     }
     private func estimateRow(_ label: String, _ value: String) -> some View {
-        HStack { Text(label).foregroundColor(.retraceSecondary); Spacer(); Text(value).monospacedDigit() }
+        HStack { Text(L10n(label)).foregroundColor(.retraceSecondary); Spacer(); Text(value).monospacedDigit() }
             .font(.retraceCaption)
     }
 }
@@ -264,7 +264,7 @@ struct SmarterSearchMonitorCard: View {
                 }
                 .font(.retraceCaption2)
             } else if let detail = model.status?.detail {
-                Text(detail).font(.retraceCaption2).foregroundColor(.retraceSecondary)
+                Text(L10n(detail)).font(.retraceCaption2).foregroundColor(.retraceSecondary)
             }
             if let error = model.errorMessage {
                 Text(error).font(.retraceCaption2).foregroundColor(.orange)
@@ -324,9 +324,9 @@ struct SmarterSearchMonitorCard: View {
             HStack(spacing: 8) {
                 Image(systemName: state == .complete ? "checkmark.circle.fill" : state == .paused ? "pause.circle" : "circle")
                     .foregroundColor(state == .complete ? .retraceSuccess : .retraceSecondary)
-                Text(title).foregroundColor(.retracePrimary)
+                Text(L10n(title)).foregroundColor(.retracePrimary)
                 Spacer()
-                Text(modelStateLabel(state, progress: progress))
+                Text(L10n(modelStateLabel(state, progress: progress)))
                     .foregroundColor(state == .complete ? .retraceSuccess : .retraceSecondary)
             }.font(.retraceCaption2)
             if state == .downloading {
@@ -348,7 +348,7 @@ struct SmarterSearchMonitorCard: View {
 
     private func coverageRow(_ title: String, ready: Int, total: Int) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack { Text(title); Spacer(); Text("\(ready.formatted()) / \(total.formatted())").monospacedDigit() }
+            HStack { Text(L10n(title)); Spacer(); Text("\(ready.formatted()) / \(total.formatted())").monospacedDigit() }
                 .font(.retraceCaption)
             ProgressView(value: Double(ready), total: Double(max(1, total))).tint(.retraceAccent)
         }

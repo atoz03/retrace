@@ -217,8 +217,8 @@ extension SettingsView {
     }
 
     static func heartbeatLabel(_ seconds: Int) -> String {
-        let text = seconds >= 60 && seconds % 60 == 0 ? "\(seconds / 60) min" : "\(seconds) s"
-        return seconds == Int(CaptureTriggerPreferences.defaultHeartbeatSeconds) ? "\(text) (default)" : text
+        let text = seconds >= 60 && seconds % 60 == 0 ? L10nFormat("%lld min", seconds / 60) : L10nFormat("%lld s", seconds)
+        return seconds == Int(CaptureTriggerPreferences.defaultHeartbeatSeconds) ? L10nFormat("%@ (default)", text) : text
     }
 
     private var heartbeatSelection: Binding<Int> {

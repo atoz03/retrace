@@ -208,13 +208,13 @@ public class DashboardWindowController: NSObject {
         )
 
         // Create hosting controller
-        let hostingController = NSHostingController(rootView: dashboardContent)
+        let hostingController = NSHostingController(rootView: dashboardContent.retraceAppLanguage())
 
         // Create window
         let window = DashboardWindow(contentViewController: hostingController)
 
         // Configure window properties
-        window.title = "Dashboard"
+        window.title = L10n("Dashboard")
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         window.setContentSize(
             NSSize(
@@ -429,6 +429,10 @@ struct DashboardContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .fontStyleDidChange)) { _ in
             appearanceRefreshTick &+= 1
         }
+        .onReceive(NotificationCenter.default.publisher(for: .appLanguageDidChange)) { _ in
+            appearanceRefreshTick &+= 1
+            updateDashboardWindowTitle()
+        }
     }
 
     private var dashboardWithSettingsNotifications: some View {
@@ -622,13 +626,13 @@ struct DashboardContentView: View {
         let title: String
         switch selectedView {
         case .dashboard:
-            title = "Dashboard"
+            title = L10n("Dashboard")
         case .settings:
-            title = "Settings - \(currentSettingsTabTitle)"
+            title = "\(L10n("Settings")) – \(L10n(currentSettingsTabTitle))"
         case .changelog:
-            title = "Changelog"
+            title = L10n("Changelog")
         case .monitor:
-            title = "System Monitor"
+            title = L10n("System Monitor")
         }
 
         DashboardWindowController.shared.updateWindowTitle(title)

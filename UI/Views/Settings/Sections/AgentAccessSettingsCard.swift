@@ -14,7 +14,7 @@ extension SettingsView {
             VStack(alignment: .leading, spacing: 12) {
                 ModernToggleRow(
                     title: "Allow AI agents",
-                    subtitle: "Lets AI tools on this Mac read your library through “\(CLILauncherManager.defaultCommandName) mcp” and “\(CLILauncherManager.defaultCommandName) sql”: search, screen text, app usage and images whose text is final. Read-only; redacted text stays redacted. Also turns on the terminal command.",
+                    subtitle: L10nFormat("Lets AI tools on this Mac read your library through “%@ mcp” and “%@ sql”: search, screen text, app usage and images whose text is final. Read-only; redacted text stays redacted. Also turns on the terminal command.", CLILauncherManager.defaultCommandName, CLILauncherManager.defaultCommandName),
                     isOn: Binding(
                         get: { enableAgentAccess },
                         set: { allowed in

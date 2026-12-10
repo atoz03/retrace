@@ -264,6 +264,7 @@ retrace/
     ├── CrashRecoverySupport/    # Shared crash-recovery support code for app + helper targets
     ├── LaunchAgents/            # Embedded SMAppService launch-agent plists
     ├── Components/              # Reusable UI components (MenuBarManager, HotkeyManager, etc.)
+    │   ├── AppLanguage.swift    # Interface language choice (Follow System, 简体中文, English) for L10n and the SwiftUI locale
     │   ├── MasterKeyRedactionFlowCoordinator.swift # Shared missing-master-key prompt/recovery coordinator
     │   ├── HoverLatchedScrollMonitor.swift # Shared nested-scroll latch helper for hover-routed inner scroll regions
     │   ├── CapturedURLPolicy.swift # HTTP(S)-only policy for captured browser/OCR links
@@ -275,7 +276,7 @@ retrace/
     │       └── SemanticSearchSettingsModel.swift # Shared model for the Semantic Search card: switches, downloads, index status
     ├── Views/
     │   ├── Dashboard/           # App usage analytics views and confirmed bulk segment hide/delete actions
-    │   ├── FullscreenTimeline/  # Timeline scrubbing & playback (includes PIPThumbnailView.swift)
+    │   ├── FullscreenTimeline/  # Timeline scrubbing & playback (includes PIPThumbnailView.swift and TimelineTapeThumbnailStrip.swift)
     │   ├── Search/              # Search UI (SearchView, ResultRow, FrameViewer)
     │   ├── Settings/            # Settings shell, support components, and extracted section/action files
     │   │   └── Sections/        # Concern-split settings sections, verification flows, and shared actions; includes

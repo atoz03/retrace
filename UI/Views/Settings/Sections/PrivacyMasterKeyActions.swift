@@ -211,11 +211,11 @@ extension SettingsView {
                 .frame(width: 20)
 
             VStack(alignment: .leading, spacing: 6) {
-                Text(title)
+                Text(L10n(title))
                     .font(.retraceCaptionBold)
                     .foregroundColor(.retracePrimary)
 
-                Text(message)
+                Text(L10n(message))
                     .font(.retraceCaption)
                     .foregroundColor(.retraceSecondary)
             }

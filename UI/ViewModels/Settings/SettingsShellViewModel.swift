@@ -162,16 +162,26 @@ final class SettingsShellViewModel: ObservableObject {
         guard !query.isEmpty else { return [] }
         let queryWords = query.lowercased().split(separator: " ").map(String.init)
 
+        // Chinese (and other localized) queries match the localized card titles and the localized row titles
+        // the English keywords name.
+        let localized = SettingsSearchLocalization.lookup()
         return searchIndex.filter { entry in
             queryWords.allSatisfy { word in
-                entry.searchableText.contains { $0.lowercased().contains(word) }
+                entry.searchableText.contains { text in
+                    let lowered = text.lowercased()
+                    return lowered.contains(word) || (localized[lowered]?.contains(word) ?? false)
+                }
                     || entry.tab.rawValue.lowercased().contains(word)
                     || entry.cardTitle.lowercased().contains(word)
+                    || L10n(entry.tab.rawValue).lowercased().contains(word)
+                    || L10n(entry.cardTitle).lowercased().contains(word)
             }
         }
     }
 
     private nonisolated static let searchIndex: [SettingsSearchEntry] = [
+        SettingsSearchEntry(id: "general.language", tab: .general, cardTitle: "Language", cardIcon: "globe",
+            searchableText: ["language", "interface language", "chinese", "english", "简体中文", "中文", "语言", "follow system"]),
         SettingsSearchEntry(id: "general.shortcuts", tab: .general, cardTitle: "Keyboard Shortcuts (Global)", cardIcon: "command",
             searchableText: ["keyboard shortcuts", "global keyboard shortcuts", "open timeline", "open dashboard", "toggle recording", "quick comment", "add comment", "comment hotkey", "hotkey", "shortcut"]),
         SettingsSearchEntry(id: "general.updates", tab: .general, cardTitle: "Updates", cardIcon: "arrow.down.circle",
@@ -237,4 +247,30 @@ final class SettingsShellViewModel: ObservableObject {
         SettingsSearchEntry(id: "advanced.dangerZone", tab: .advanced, cardTitle: "Danger Zone", cardIcon: "exclamationmark.triangle",
             searchableText: ["danger zone", "reset all settings", "delete all data", "factory reset"]),
     ]
+}
+
+/// Case-insensitive map from English UI strings to their translation in the current interface language,
+/// so settings search can match a Chinese query against English keywords such as "launch at login".
+enum SettingsSearchLocalization {
+    private static let lock = NSLock()
+    private static var cache: (bundlePath: String, map: [String: String])?
+
+    static func lookup() -> [String: String] {
+        let bundle = L10nBundle.current
+        let bundlePath = bundle.bundlePath
+        lock.lock()
+        defer { lock.unlock() }
+        if let cache, cache.bundlePath == bundlePath {
+            return cache.map
+        }
+        var map: [String: String] = [:]
+        if let path = bundle.path(forResource: "Localizable", ofType: "strings"),
+           let table = NSDictionary(contentsOfFile: path) as? [String: String] {
+            for (key, value) in table where key != value {
+                map[key.lowercased()] = value.lowercased()
+            }
+        }
+        cache = (bundlePath, map)
+        return map
+    }
 }

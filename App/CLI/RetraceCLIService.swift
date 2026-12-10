@@ -2029,8 +2029,17 @@ public actor RetraceCLIService {
             defaultsKey: "retraceFontStyle",
             category: "general",
             valueType: .string,
-            allowedStringValues: ["default", "rounded", "serif"],
+            allowedStringValues: ["default", "rounded", "serif", "pingfang", "hiragino", "heiti", "songti", "kaiti", "yuanti", "mono"],
             defaultValue: { .string("default") }
+        ),
+        CLIConfigDescriptor(
+            key: "general.language",
+            defaultsKey: "appLanguage",
+            category: "general",
+            valueType: .string,
+            allowedStringValues: ["system", "zh-Hans", "en"],
+            defaultValue: { .string("system") },
+            note: "Interface language. Applies after Retrace restarts."
         ),
         CLIConfigDescriptor(
             key: "general.colorTheme",

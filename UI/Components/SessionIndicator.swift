@@ -183,7 +183,7 @@ private struct DetailRow: View {
 
     var body: some View {
         HStack(alignment: .top) {
-            Text(label + ":")
+            Text(L10n(label) + ":")
                 .font(.retraceCaption)
                 .foregroundColor(.retraceSecondary)
                 .frame(width: 70, alignment: .leading)

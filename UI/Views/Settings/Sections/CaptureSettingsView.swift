@@ -84,7 +84,7 @@ extension SettingsView {
                         .font(.retraceCalloutMedium)
                         .foregroundColor(.retracePrimary)
                     Spacer()
-                    Text(captureIntervalDisplayText)
+                    Text(localizedCaptureIntervalDisplayText)
                         .font(.retraceCalloutBold)
                         .foregroundColor(.white)
                         .padding(.horizontal, 12)
@@ -254,7 +254,7 @@ extension SettingsView {
                     }
 
                 HStack(alignment: .top) {
-                    Text(deduplicationSensitivityText)
+                    Text(L10n(deduplicationSensitivityText))
                         .font(.retraceCaption2)
                         .foregroundColor(.retraceSecondary.opacity(0.7))
 

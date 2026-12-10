@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import CoreText
 import CryptoKit
 import Shared
 
@@ -476,74 +477,86 @@ public enum TagColorStore {
 // MARK: - Colors
 
 extension Color {
-    // MARK: Brand Colors (matching retrace-frontend design)
-    // Deep blue background: #051127
-    public static let retraceDeepBlue = Color(red: 5/255, green: 17/255, blue: 39/255)
+    // MARK: Surfaces
+    // A restrained graphite dark palette in the spirit of macOS dark mode: one calm accent, hairline
+    // borders and three surface steps instead of tinted navy panels and glows.
+
+    /// Window background: near-black graphite with a faint cool tint (#111216).
+    public static let retraceDeepBlue = Color(red: 17/255, green: 18/255, blue: 22/255)
 
     // Primary accent color - adapts based on user's color theme preference
-    // Blue: Retrace accent color (lighter blue for better visibility)
-    // Gold: Warm gold accent
-    // Purple: Royal purple accent
+    // Blue: macOS dark-mode system blue
+    // Gold: Warm, softened gold
+    // Purple: Soft violet
     public static var retraceAccent: Color {
         let theme = MilestoneCelebrationManager.getCurrentTheme()
         switch theme {
         case .blue:
-            return Color(red: 59/255, green: 130/255, blue: 246/255)  // #3B82F6 - lighter blue
+            return Color(red: 10/255, green: 132/255, blue: 255/255)  // #0A84FF
         case .gold:
-            return Color(red: 255/255, green: 200/255, blue: 0/255)  // Gold
+            return Color(red: 240/255, green: 185/255, blue: 60/255)  // #F0B93C
         case .purple:
-            return Color(red: 160/255, green: 100/255, blue: 255/255)  // Purple
+            return Color(red: 167/255, green: 139/255, blue: 250/255)  // #A78BFA
         }
     }
 
     // Original brand blue (for cases where we always want blue)
-    public static let retraceBrandBlue = Color(red: 11/255, green: 51/255, blue: 108/255)
+    public static let retraceBrandBlue = Color(red: 10/255, green: 132/255, blue: 255/255)
 
     // Submit/action button accent - slightly deeper tones for filled buttons
     public static var retraceSubmitAccent: Color {
         let theme = MilestoneCelebrationManager.getCurrentTheme()
         switch theme {
         case .blue:
-            return Color(red: 59/255, green: 130/255, blue: 246/255)
+            return Color(red: 10/255, green: 122/255, blue: 240/255)
         case .gold:
-            return Color(red: 245/255, green: 180/255, blue: 0/255)
+            return Color(red: 222/255, green: 168/255, blue: 44/255)
         case .purple:
-            return Color(red: 148/255, green: 84/255, blue: 242/255)
+            return Color(red: 146/255, green: 116/255, blue: 236/255)
         }
     }
 
-    // Card background: hsl(222, 47%, 7%)
-    public static let retraceCard = Color(red: 9/255, green: 18/255, blue: 38/255)
+    /// Raised surface for cards and panels (#191A1F).
+    public static let retraceCard = Color(red: 25/255, green: 26/255, blue: 31/255)
 
-    // Secondary: hsl(217, 33%, 17%)
-    public static let retraceSecondaryColor = Color(red: 29/255, green: 41/255, blue: 58/255)
+    /// Controls, hover fills and separators on raised surfaces (#2A2B31).
+    public static let retraceSecondaryColor = Color(red: 42/255, green: 43/255, blue: 49/255)
 
-    // Foreground: hsl(210, 40%, 98%)
-    public static let retraceForeground = Color(red: 247/255, green: 249/255, blue: 252/255)
+    /// Primary text (#F2F3F6).
+    public static let retraceForeground = Color(red: 242/255, green: 243/255, blue: 246/255)
 
-    // Muted foreground: hsl(215, 20%, 65%)
-    public static let retraceMutedForeground = Color(red: 150/255, green: 160/255, blue: 181/255)
+    /// Secondary text (#9A9CA5).
+    public static let retraceMutedForeground = Color(red: 154/255, green: 156/255, blue: 165/255)
 
-    // State colors
-    public static let retraceDanger = Color(red: 220/255, green: 38/255, blue: 38/255)
-    public static let retraceSuccess = Color(red: 34/255, green: 197/255, blue: 94/255)
-    public static let retraceWarning = Color(red: 251/255, green: 146/255, blue: 60/255)
+    // State colors (macOS dark-mode system hues)
+    public static let retraceDanger = Color(red: 255/255, green: 69/255, blue: 58/255)
+    public static let retraceSuccess = Color(red: 48/255, green: 209/255, blue: 88/255)
+    public static let retraceWarning = Color(red: 255/255, green: 159/255, blue: 10/255)
 
     // MARK: Segment Colors (extracted from app icon)
     public static func segmentColor(for bundleID: String) -> Color {
         AppIconColorCache.shared.color(for: bundleID)
     }
 
-    // MARK: Semantic Colors (adaptive to system light/dark mode)
+    // MARK: Semantic Colors
     public static let retraceBackground = Color.retraceDeepBlue
     public static let retraceSecondaryBackground = Color.retraceCard
     public static let retraceTertiaryBackground = Color.retraceSecondaryColor
 
     public static let retracePrimary = Color.retraceForeground
     public static let retraceSecondary = Color.retraceMutedForeground
+    /// Tertiary text: hints, placeholders and metadata.
+    public static let retraceTertiary = Color.white.opacity(0.38)
 
-    public static let retraceBorder = Color.retraceSecondaryColor
-    public static let retraceHover = Color.retraceSecondaryColor.opacity(0.5)
+    /// Card fill on the window background.
+    public static let retraceSurface = Color.white.opacity(0.04)
+    /// Fill for inset controls (fields, segmented tracks) inside cards.
+    public static let retraceControlFill = Color.white.opacity(0.06)
+    /// One-pixel separators and card outlines.
+    public static let retraceHairline = Color.white.opacity(0.08)
+
+    public static let retraceBorder = Color.white.opacity(0.08)
+    public static let retraceHover = Color.white.opacity(0.06)
 
     // MARK: Search Highlight
     public static let retraceMatchHighlight = Color.yellow.opacity(0.4)
@@ -553,19 +566,45 @@ extension Color {
 
 // MARK: - Typography
 
-/// Available font styles for the app
+/// Interface typefaces. Each preset pairs Latin and Chinese faces that are installed with macOS
+/// (or downloadable from Font Book), so English and Chinese text change together.
 public enum RetraceFontStyle: String, CaseIterable, Identifiable, Sendable {
+    /// SF Pro with PingFang SC for Chinese (the macOS system pairing).
     case `default` = "default"
+    /// SF Pro Rounded with PingFang SC.
     case rounded = "rounded"
+    /// New York with Songti SC.
     case serif = "serif"
+    /// PingFang SC throughout.
+    case pingFang = "pingfang"
+    /// Hiragino Sans GB throughout.
+    case hiragino = "hiragino"
+    /// Heiti SC throughout.
+    case heiti = "heiti"
+    /// Songti SC throughout.
+    case songti = "songti"
+    /// Kaiti SC throughout.
+    case kaiti = "kaiti"
+    /// Yuanti SC throughout.
+    case yuanti = "yuanti"
+    /// SF Mono with PingFang SC.
+    case mono = "mono"
 
     public var id: String { rawValue }
 
+    /// English name; the zh-Hans strings give the Chinese name.
     public var displayName: String {
         switch self {
-        case .default: return "SF Pro"
+        case .default: return "System Default"
         case .rounded: return "SF Pro Rounded"
-        case .serif: return "New York"
+        case .serif: return "New York + Songti"
+        case .pingFang: return "PingFang SC"
+        case .hiragino: return "Hiragino Sans GB"
+        case .heiti: return "Heiti SC"
+        case .songti: return "Songti SC"
+        case .kaiti: return "Kaiti SC"
+        case .yuanti: return "Yuanti SC"
+        case .mono: return "SF Mono"
         }
     }
 
@@ -574,20 +613,54 @@ public enum RetraceFontStyle: String, CaseIterable, Identifiable, Sendable {
         case .default: return "Clean and professional"
         case .rounded: return "Friendly and approachable"
         case .serif: return "Classic and elegant"
+        case .pingFang, .hiragino, .heiti: return "Modern sans-serif"
+        case .songti: return "Traditional serif"
+        case .kaiti: return "Calligraphic"
+        case .yuanti: return "Soft and rounded"
+        case .mono: return "Fixed width"
         }
     }
 
+    /// Design of the system font used for Latin text, for the system-font presets.
     var design: Font.Design {
         switch self {
-        case .default: return .default
         case .rounded: return .rounded
         case .serif: return .serif
+        case .mono: return .monospaced
+        default: return .default
         }
+    }
+
+    /// Family that renders the whole interface, or nil for the system font presets.
+    var familyName: String? {
+        switch self {
+        case .pingFang: return "PingFang SC"
+        case .hiragino: return "Hiragino Sans GB"
+        case .heiti: return "Heiti SC"
+        case .songti: return "Songti SC"
+        case .kaiti: return "Kaiti SC"
+        case .yuanti: return "Yuanti SC"
+        case .default, .rounded, .serif, .mono: return nil
+        }
+    }
+
+    /// Chinese family placed in front of the system fallback for the system-font presets.
+    var chineseFallbackFamily: String? {
+        switch self {
+        case .serif: return "Songti SC"
+        default: return nil
+        }
+    }
+
+    /// Whether the faces this preset needs are installed (Kaiti SC and Yuanti SC come from Font Book).
+    public var isInstalled: Bool {
+        guard let family = familyName else { return true }
+        return RetraceFont.isFamilyInstalled(family)
     }
 }
 
 /// Centralized font configuration for the entire app.
-/// Font style can be changed in Settings.
+/// Font style can be changed in Settings > General > Appearance.
 public enum RetraceFont {
     /// UserDefaults key for font preference
     private static let fontStyleKey = "retraceFontStyle"
@@ -595,11 +668,22 @@ public enum RetraceFont {
     /// Shared UserDefaults store (same as Settings uses)
     private static let settingsStore = UserDefaults(suiteName: AppPaths.settingsSuiteName) ?? .standard
 
+    private struct FontKey: Hashable {
+        let style: RetraceFontStyle
+        let size: CGFloat
+        let weight: Font.Weight
+    }
+
+    private static let cacheLock = NSLock()
+    private static var fontCache: [FontKey: Font] = [:]
+    private static var installedFamilies: [String: Bool] = [:]
+
     /// The current font style (persisted in UserDefaults)
     public static var currentStyle: RetraceFontStyle {
         get {
             if let rawValue = settingsStore.string(forKey: fontStyleKey),
-               let style = RetraceFontStyle(rawValue: rawValue) {
+               let style = RetraceFontStyle(rawValue: rawValue),
+               style.isInstalled {
                 return style
             }
             return .default
@@ -618,45 +702,181 @@ public enum RetraceFont {
         currentStyle.design
     }
 
-    /// Creates a font with the app's current design style
+    /// Creates a font with the app's current typeface.
     public static func font(size: CGFloat, weight: Font.Weight) -> Font {
-        .system(size: size, weight: weight, design: design)
+        font(size: size, weight: weight, style: currentStyle)
+    }
+
+    /// Creates a font in a given typeface (used by the font menu preview).
+    public static func font(size: CGFloat, weight: Font.Weight, style: RetraceFontStyle) -> Font {
+        if style.familyName == nil && style.chineseFallbackFamily == nil {
+            return .system(size: size, weight: weight, design: style.design)
+        }
+
+        let key = FontKey(style: style, size: size, weight: weight)
+        cacheLock.lock()
+        if let cached = fontCache[key] {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+
+        let font = makeFont(size: size, weight: weight, style: style)
+        cacheLock.lock()
+        if fontCache.count > 512 { fontCache.removeAll(keepingCapacity: true) }
+        fontCache[key] = font
+        cacheLock.unlock()
+        return font
     }
 
     /// Creates a monospaced font (ignores the global design setting)
     public static func mono(size: CGFloat, weight: Font.Weight = .regular) -> Font {
         .system(size: size, weight: weight, design: .monospaced)
     }
+
+    static func isFamilyInstalled(_ family: String) -> Bool {
+        cacheLock.lock()
+        if let known = installedFamilies[family] {
+            cacheLock.unlock()
+            return known
+        }
+        cacheLock.unlock()
+        let installed = NSFontManager.shared.availableMembers(ofFontFamily: family)?.isEmpty == false
+        cacheLock.lock()
+        installedFamilies[family] = installed
+        cacheLock.unlock()
+        return installed
+    }
+
+    /// Asks macOS to download or activate a system-provided family (Kaiti SC and Yuanti SC are optional
+    /// downloads), then reports on the main queue whether the family can now be used.
+    public static func activateSystemFamily(_ family: String, completion: @escaping @MainActor (Bool) -> Void) {
+        let descriptor = CTFontDescriptorCreateWithAttributes(
+            [kCTFontFamilyNameAttribute as String: family] as CFDictionary
+        )
+        let finish: @Sendable () -> Void = {
+            Task { @MainActor in
+                forgetInstalledState(of: family)
+                completion(isFamilyInstalled(family))
+            }
+        }
+        let started = CTFontDescriptorMatchFontDescriptorsWithProgressHandler(
+            [descriptor] as CFArray,
+            nil
+        ) { state, _ in
+            if state == .didFinish {
+                finish()
+            }
+            return true
+        }
+        if !started {
+            finish()
+        }
+    }
+
+    private static func forgetInstalledState(of family: String) {
+        cacheLock.lock()
+        installedFamilies[family] = nil
+        fontCache.removeAll(keepingCapacity: true)
+        cacheLock.unlock()
+    }
+
+    private static func makeFont(size: CGFloat, weight: Font.Weight, style: RetraceFontStyle) -> Font {
+        let managerWeight = fontManagerWeight(for: weight)
+
+        if let family = style.familyName {
+            if isFamilyInstalled(family),
+               let familyFont = NSFontManager.shared.font(withFamily: family, traits: [], weight: managerWeight, size: size) {
+                return Font(familyFont as CTFont)
+            }
+            return .system(size: size, weight: weight, design: style.design)
+        }
+
+        var base = NSFont.systemFont(ofSize: size, weight: appKitWeight(for: weight))
+        if let systemDesign = appKitDesign(for: style.design),
+           let descriptor = base.fontDescriptor.withDesign(systemDesign),
+           let designed = NSFont(descriptor: descriptor, size: size) {
+            base = designed
+        }
+        guard let fallbackFamily = style.chineseFallbackFamily,
+              isFamilyInstalled(fallbackFamily),
+              let chinese = NSFontManager.shared.font(withFamily: fallbackFamily, traits: [], weight: managerWeight, size: size) else {
+            return .system(size: size, weight: weight, design: style.design)
+        }
+        let cascading = base.fontDescriptor.addingAttributes([.cascadeList: [chinese.fontDescriptor]])
+        let combined = NSFont(descriptor: cascading, size: size) ?? base
+        return Font(combined as CTFont)
+    }
+
+    private static func appKitDesign(for design: Font.Design) -> NSFontDescriptor.SystemDesign? {
+        switch design {
+        case .rounded: return .rounded
+        case .serif: return .serif
+        case .monospaced: return .monospaced
+        default: return nil
+        }
+    }
+
+    private static func appKitWeight(for weight: Font.Weight) -> NSFont.Weight {
+        switch weight {
+        case .ultraLight: return .ultraLight
+        case .thin: return .thin
+        case .light: return .light
+        case .medium: return .medium
+        case .semibold: return .semibold
+        case .bold: return .bold
+        case .heavy: return .heavy
+        case .black: return .black
+        default: return .regular
+        }
+    }
+
+    /// NSFontManager's 0–15 weight scale (5 is regular, 9 is bold).
+    private static func fontManagerWeight(for weight: Font.Weight) -> Int {
+        switch weight {
+        case .ultraLight: return 2
+        case .thin: return 3
+        case .light: return 4
+        case .medium: return 6
+        case .semibold: return 8
+        case .bold: return 9
+        case .heavy: return 10
+        case .black: return 11
+        default: return 5
+        }
+    }
 }
 
 extension Font {
+    // Type scale tuned to macOS proportions: 13 pt rows with 11 pt captions, 20–24 pt titles.
+
     // MARK: Display (Hero text, large numbers)
-    public static var retraceDisplay: Font { RetraceFont.font(size: 48, weight: .bold) }
-    public static var retraceDisplay2: Font { RetraceFont.font(size: 36, weight: .bold) }
-    public static var retraceDisplay3: Font { RetraceFont.font(size: 32, weight: .bold) }
+    public static var retraceDisplay: Font { RetraceFont.font(size: 44, weight: .bold) }
+    public static var retraceDisplay2: Font { RetraceFont.font(size: 32, weight: .bold) }
+    public static var retraceDisplay3: Font { RetraceFont.font(size: 28, weight: .bold) }
 
     // MARK: Titles
-    public static var retraceTitle: Font { RetraceFont.font(size: 28, weight: .bold) }
-    public static var retraceTitle2: Font { RetraceFont.font(size: 22, weight: .bold) }
-    public static var retraceTitle3: Font { RetraceFont.font(size: 20, weight: .semibold) }
+    public static var retraceTitle: Font { RetraceFont.font(size: 24, weight: .bold) }
+    public static var retraceTitle2: Font { RetraceFont.font(size: 20, weight: .semibold) }
+    public static var retraceTitle3: Font { RetraceFont.font(size: 17, weight: .semibold) }
 
     // MARK: Large Numbers (for stats/metrics display)
-    public static var retraceLargeNumber: Font { RetraceFont.font(size: 28, weight: .bold) }
-    public static var retraceMediumNumber: Font { RetraceFont.font(size: 24, weight: .semibold) }
+    public static var retraceLargeNumber: Font { RetraceFont.font(size: 26, weight: .semibold) }
+    public static var retraceMediumNumber: Font { RetraceFont.font(size: 21, weight: .semibold) }
 
     // MARK: Body Text
-    public static var retraceHeadline: Font { RetraceFont.font(size: 17, weight: .semibold) }
-    public static var retraceBody: Font { RetraceFont.font(size: 15, weight: .regular) }
-    public static var retraceBodyMedium: Font { RetraceFont.font(size: 15, weight: .medium) }
-    public static var retraceBodyBold: Font { RetraceFont.font(size: 15, weight: .semibold) }
-    public static var retraceCallout: Font { RetraceFont.font(size: 14, weight: .regular) }
-    public static var retraceCalloutMedium: Font { RetraceFont.font(size: 14, weight: .medium) }
-    public static var retraceCalloutBold: Font { RetraceFont.font(size: 14, weight: .semibold) }
+    public static var retraceHeadline: Font { RetraceFont.font(size: 15, weight: .semibold) }
+    public static var retraceBody: Font { RetraceFont.font(size: 14, weight: .regular) }
+    public static var retraceBodyMedium: Font { RetraceFont.font(size: 14, weight: .medium) }
+    public static var retraceBodyBold: Font { RetraceFont.font(size: 14, weight: .semibold) }
+    public static var retraceCallout: Font { RetraceFont.font(size: 13, weight: .regular) }
+    public static var retraceCalloutMedium: Font { RetraceFont.font(size: 13, weight: .medium) }
+    public static var retraceCalloutBold: Font { RetraceFont.font(size: 13, weight: .semibold) }
 
     // MARK: Small Text
-    public static var retraceCaption: Font { RetraceFont.font(size: 13, weight: .regular) }
-    public static var retraceCaptionMedium: Font { RetraceFont.font(size: 13, weight: .medium) }
-    public static var retraceCaptionBold: Font { RetraceFont.font(size: 13, weight: .semibold) }
+    public static var retraceCaption: Font { RetraceFont.font(size: 12, weight: .regular) }
+    public static var retraceCaptionMedium: Font { RetraceFont.font(size: 12, weight: .medium) }
+    public static var retraceCaptionBold: Font { RetraceFont.font(size: 12, weight: .semibold) }
     public static var retraceCaption2: Font { RetraceFont.font(size: 11, weight: .regular) }
     public static var retraceCaption2Medium: Font { RetraceFont.font(size: 11, weight: .medium) }
     public static var retraceCaption2Bold: Font { RetraceFont.font(size: 11, weight: .semibold) }
@@ -667,9 +887,9 @@ extension Font {
     public static var retraceTinyBold: Font { RetraceFont.font(size: 10, weight: .semibold) }
 
     // MARK: Monospace (for IDs, technical data - always uses monospaced design)
-    public static var retraceMono: Font { RetraceFont.mono(size: 13) }
+    public static var retraceMono: Font { RetraceFont.mono(size: 12) }
     public static var retraceMonoSmall: Font { RetraceFont.mono(size: 11) }
-    public static var retraceMonoLarge: Font { RetraceFont.mono(size: 15) }
+    public static var retraceMonoLarge: Font { RetraceFont.mono(size: 14) }
 }
 
 // MARK: - Spacing
@@ -684,9 +904,11 @@ extension CGFloat {
     public static let spacingXXL: CGFloat = 48
 
     // MARK: Component-specific
-    public static let cornerRadiusS: CGFloat = 4
+    public static let cornerRadiusS: CGFloat = 5
     public static let cornerRadiusM: CGFloat = 8
     public static let cornerRadiusL: CGFloat = 12
+    /// Cards and grouped settings sections.
+    public static let cornerRadiusCard: CGFloat = 12
 
     public static let borderWidth: CGFloat = 1
     public static let borderWidthThick: CGFloat = 2
@@ -772,6 +994,8 @@ extension View {
 }
 
 // MARK: - Gradient Backgrounds
+// Gradients stay within one hue and a narrow brightness range, so filled controls read as calm,
+// flat surfaces rather than multi-color glows.
 
 extension LinearGradient {
     // Accent gradient - adapts based on user's color theme preference
@@ -781,29 +1005,29 @@ extension LinearGradient {
         case .blue:
             return LinearGradient(
                 colors: [
-                    Color(red: 60/255, green: 130/255, blue: 220/255),   // Bright blue
-                    Color(red: 90/255, green: 160/255, blue: 240/255)    // Lighter blue
+                    Color(red: 30/255, green: 144/255, blue: 255/255),
+                    Color(red: 10/255, green: 122/255, blue: 240/255)
                 ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
+                startPoint: .top,
+                endPoint: .bottom
             )
         case .gold:
             return LinearGradient(
                 colors: [
-                    Color(red: 255/255, green: 215/255, blue: 0/255),    // Gold
-                    Color(red: 255/255, green: 180/255, blue: 0/255)     // Darker gold
+                    Color(red: 246/255, green: 196/255, blue: 82/255),
+                    Color(red: 232/255, green: 174/255, blue: 50/255)
                 ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
+                startPoint: .top,
+                endPoint: .bottom
             )
         case .purple:
             return LinearGradient(
                 colors: [
-                    Color(red: 180/255, green: 130/255, blue: 255/255),  // Light purple
-                    Color(red: 138/255, green: 43/255, blue: 226/255)    // Blue violet
+                    Color(red: 178/255, green: 152/255, blue: 252/255),
+                    Color(red: 156/255, green: 126/255, blue: 244/255)
                 ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
+                startPoint: .top,
+                endPoint: .bottom
             )
         }
     }
@@ -811,47 +1035,47 @@ extension LinearGradient {
     // Original blue gradient (for cases where we always want blue)
     public static let retraceBrandGradient = LinearGradient(
         colors: [
-            Color(red: 60/255, green: 130/255, blue: 220/255),
-            Color(red: 90/255, green: 160/255, blue: 240/255)
+            Color(red: 30/255, green: 144/255, blue: 255/255),
+            Color(red: 10/255, green: 122/255, blue: 240/255)
         ],
-        startPoint: .topLeading,
-        endPoint: .bottomTrailing
+        startPoint: .top,
+        endPoint: .bottom
     )
 
     public static let retracePurpleGradient = LinearGradient(
         colors: [
-            Color(red: 70/255, green: 140/255, blue: 230/255),   // Bright blue for visibility
-            Color(red: 100/255, green: 170/255, blue: 250/255)   // Lighter blue
+            Color(red: 100/255, green: 160/255, blue: 255/255),
+            Color(red: 80/255, green: 140/255, blue: 245/255)
         ],
-        startPoint: .topLeading,
-        endPoint: .bottomTrailing
+        startPoint: .top,
+        endPoint: .bottom
     )
 
     public static let retraceGreenGradient = LinearGradient(
         colors: [
-            Color(red: 34/255, green: 197/255, blue: 94/255),
-            Color(red: 16/255, green: 185/255, blue: 129/255)
+            Color(red: 60/255, green: 214/255, blue: 104/255),
+            Color(red: 44/255, green: 196/255, blue: 90/255)
         ],
-        startPoint: .topLeading,
-        endPoint: .bottomTrailing
+        startPoint: .top,
+        endPoint: .bottom
     )
 
     public static let retraceOrangeGradient = LinearGradient(
         colors: [
-            Color(red: 251/255, green: 146/255, blue: 60/255),
-            Color(red: 251/255, green: 191/255, blue: 36/255)
+            Color(red: 255/255, green: 170/255, blue: 50/255),
+            Color(red: 250/255, green: 150/255, blue: 30/255)
         ],
-        startPoint: .topLeading,
-        endPoint: .bottomTrailing
+        startPoint: .top,
+        endPoint: .bottom
     )
 
     public static let retraceSubtleGradient = LinearGradient(
         colors: [
             Color.white.opacity(0.05),
-            Color.white.opacity(0.02)
+            Color.white.opacity(0.03)
         ],
-        startPoint: .topLeading,
-        endPoint: .bottomTrailing
+        startPoint: .top,
+        endPoint: .bottom
     )
 }
 
@@ -860,40 +1084,48 @@ extension LinearGradient {
 public struct RetracePrimaryButtonStyle: ButtonStyle {
     public func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .padding(.horizontal, .spacingM)
-            .padding(.vertical, .spacingS)
-            .background(Color.retraceAccent)
+            .font(.retraceCalloutMedium)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: .cornerRadiusM, style: .continuous)
+                    .fill(Color.retraceAccent)
+            )
             .foregroundColor(.white)
-            .cornerRadius(.cornerRadiusM)
-            .opacity(configuration.isPressed ? 0.8 : 1.0)
+            .opacity(configuration.isPressed ? 0.82 : 1.0)
     }
 }
 
 public struct RetraceSecondaryButtonStyle: ButtonStyle {
     public func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .padding(.horizontal, .spacingM)
-            .padding(.vertical, .spacingS)
-            .background(Color.retraceSecondaryBackground)
-            .foregroundColor(.retracePrimary)
-            .cornerRadius(.cornerRadiusM)
-            .overlay(
-                RoundedRectangle(cornerRadius: .cornerRadiusM)
-                    .stroke(Color.retraceBorder, lineWidth: .borderWidth)
+            .font(.retraceCalloutMedium)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: .cornerRadiusM, style: .continuous)
+                    .fill(Color.white.opacity(configuration.isPressed ? 0.12 : 0.08))
             )
-            .opacity(configuration.isPressed ? 0.8 : 1.0)
+            .overlay(
+                RoundedRectangle(cornerRadius: .cornerRadiusM, style: .continuous)
+                    .strokeBorder(Color.retraceHairline, lineWidth: 1)
+            )
+            .foregroundColor(.retracePrimary)
     }
 }
 
 public struct RetraceDangerButtonStyle: ButtonStyle {
     public func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .padding(.horizontal, .spacingM)
-            .padding(.vertical, .spacingS)
-            .background(Color.retraceDanger)
+            .font(.retraceCalloutMedium)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: .cornerRadiusM, style: .continuous)
+                    .fill(Color.retraceDanger)
+            )
             .foregroundColor(.white)
-            .cornerRadius(.cornerRadiusM)
-            .opacity(configuration.isPressed ? 0.8 : 1.0)
+            .opacity(configuration.isPressed ? 0.82 : 1.0)
     }
 }
 
@@ -903,9 +1135,14 @@ public struct RetraceCardModifier: ViewModifier {
     public func body(content: Content) -> some View {
         content
             .padding(.spacingM)
-            .background(Color.retraceSecondaryBackground)
-            .cornerRadius(.cornerRadiusL)
-            .retraceShadowLight()
+            .background(
+                RoundedRectangle(cornerRadius: .cornerRadiusCard, style: .continuous)
+                    .fill(Color.retraceSurface)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: .cornerRadiusCard, style: .continuous)
+                    .strokeBorder(Color.retraceHairline, lineWidth: 1)
+            )
     }
 }
 
@@ -1392,7 +1629,7 @@ public struct RetraceMenuButton: View {
                     .foregroundColor(foregroundColor)
                     .frame(width: RetraceMenuStyle.iconFrameWidth)
 
-                Text(title)
+                Text(L10n(title))
                     .font(RetraceMenuStyle.font)
                     .foregroundColor(foregroundColor)
                     .lineLimit(1)

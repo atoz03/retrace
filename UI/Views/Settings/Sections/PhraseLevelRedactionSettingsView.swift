@@ -228,7 +228,7 @@ extension SettingsView {
     func redactionRuleEditor(text: Binding<String>, placeholder: String) -> some View {
         ZStack(alignment: .topLeading) {
             if text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text(placeholder)
+                Text(L10n(placeholder))
                     .font(.retraceCaption)
                     .foregroundColor(.white.opacity(0.32))
                     .padding(.horizontal, 14)

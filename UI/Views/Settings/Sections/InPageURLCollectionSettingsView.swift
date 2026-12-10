@@ -272,12 +272,12 @@ extension SettingsView {
         targets: [InPageURLBrowserTarget]
     ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title)
+            Text(L10n(title))
                 .font(.retraceCaption2Bold)
                 .foregroundColor(.retracePrimary)
 
             if let subtitle {
-                Text(subtitle)
+                Text(L10n(subtitle))
                     .font(.retraceCaption2)
                     .foregroundColor(.retraceSecondary)
             }
@@ -433,10 +433,10 @@ extension SettingsView {
                     HStack(spacing: 6) {
                         ProgressView()
                             .controlSize(.small)
-                        Text(buttonBusyTitle)
+                        Text(L10n(buttonBusyTitle))
                     }
                 } else {
-                    Text(buttonTitle)
+                    Text(L10n(buttonTitle))
                 }
             }
             .font(.retraceCaption2Bold)
@@ -505,7 +505,7 @@ extension SettingsView {
     func inPageURLPermissionBadge(for state: InPageURLPermissionState?) -> some View {
         let text = inPageURLPermissionDescription(for: state)
         let color = inPageURLPermissionColor(for: state)
-        Text(text)
+        Text(L10n(text))
             .font(.retraceCaption2Bold)
             .foregroundColor(color)
             .padding(.horizontal, 10)

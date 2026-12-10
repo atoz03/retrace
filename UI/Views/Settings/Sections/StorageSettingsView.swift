@@ -303,7 +303,7 @@ extension SettingsView {
                             }
                         }
                         Spacer()
-                        Text(retentionDisplayTextFor(previewRetentionDays ?? retentionDays))
+                        Text(L10n(retentionDisplayTextFor(previewRetentionDays ?? retentionDays)))
                             .font(.retraceCalloutBold)
                             .foregroundColor(.white)
                             .padding(.horizontal, 12)

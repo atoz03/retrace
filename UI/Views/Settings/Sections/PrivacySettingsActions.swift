@@ -48,12 +48,12 @@ extension SettingsView {
 
     private func quickDeleteToastMessage(for result: FrameDeletionResult, option: QuickDeleteOption) -> String {
         if result.queuedFrames == 0 {
-            return "Deleted \(result.completedFrames) frames from the \(option.displayName)"
+            return L10nFormat("Deleted %lld frames from the %@", result.completedFrames, L10n(option.displayName).lowercased())
         }
         if result.completedFrames == 0 {
-            return "Queued deletion for \(result.queuedFrames) frames from the \(option.displayName)."
+            return L10nFormat("Queued deletion for %lld frames from the %@.", result.queuedFrames, L10n(option.displayName).lowercased())
         }
-        return "Deleted \(result.completedFrames) frames and queued \(result.queuedFrames) more from the \(option.displayName)"
+        return L10nFormat("Deleted %lld frames and queued %lld more from the %@", result.completedFrames, result.queuedFrames, L10n(option.displayName).lowercased())
     }
 }
 

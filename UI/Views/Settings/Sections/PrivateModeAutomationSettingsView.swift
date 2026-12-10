@@ -198,10 +198,10 @@ extension SettingsView {
                     HStack(spacing: 6) {
                         ProgressView()
                             .controlSize(.small)
-                        Text(buttonBusyTitle)
+                        Text(L10n(buttonBusyTitle))
                     }
                 } else {
-                    Text(buttonTitle)
+                    Text(L10n(buttonTitle))
                 }
             }
             .font(.retraceCaption2Bold)

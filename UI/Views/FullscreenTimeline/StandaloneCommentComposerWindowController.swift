@@ -29,7 +29,7 @@ final class StandaloneCommentComposerWindowController: NSObject {
 
     private var coordinator: AppCoordinator?
     private var window: NSWindow?
-    private var hostingController: NSHostingController<StandaloneQuickCommentView>?
+    private var hostingController: NSViewController?
     private var viewModel: QuickCommentComposerViewModel?
     private var presentationTask: Task<Void, Never>?
     private var liveRefreshTask: Task<Void, Never>?
@@ -196,7 +196,7 @@ final class StandaloneCommentComposerWindowController: NSObject {
                 self?.close()
             }
         )
-        let hostingController = NSHostingController(rootView: contentView)
+        let hostingController = NSHostingController(rootView: contentView.retraceAppLanguage())
         if #available(macOS 13.0, *) {
             hostingController.sizingOptions = []
         }

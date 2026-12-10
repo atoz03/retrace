@@ -122,14 +122,14 @@ extension SettingsView {
     }
 
     private var libraryVolumeText: String {
-        guard let volume = libraryStatus?.volume else { return "Checking the drive…" }
+        guard let volume = libraryStatus?.volume else { return L10n("Checking the drive…") }
         switch volume {
         case .startupDisk:
-            return "On this Mac's startup disk."
+            return L10n("On this Mac's startup disk.")
         case .mounted(let mountPoint):
-            return "On the external drive \(Self.volumeName(mountPoint)), connected."
+            return L10nFormat("On the external drive %@, connected.", Self.volumeName(mountPoint))
         case .unmounted(let mountPoint):
-            return "The external drive \(Self.volumeName(mountPoint)) is not connected. Recording waits until it is back; nothing is written in its place."
+            return L10nFormat("The external drive %@ is not connected. Recording waits until it is back; nothing is written in its place.", Self.volumeName(mountPoint))
         }
     }
 
@@ -143,18 +143,18 @@ extension SettingsView {
     }
 
     private var libraryUsageText: String {
-        guard let status = libraryStatus else { return "Measuring the library…" }
-        guard let used = status.usedBytes else { return "Size unknown while the drive is missing." }
+        guard let status = libraryStatus else { return L10n("Measuring the library…") }
+        guard let used = status.usedBytes else { return L10n("Size unknown while the drive is missing.") }
         let usedText = Self.byteText(used)
         if let cap = status.capBytes {
-            return "Using \(usedText) of the \(Self.byteText(cap)) storage limit (images, capture journal and database)."
+            return L10nFormat("Using %@ of the %@ storage limit (images, capture journal and database).", usedText, Self.byteText(cap))
         }
-        return "Using \(usedText) (images, capture journal and database). No storage limit."
+        return L10nFormat("Using %@ (images, capture journal and database). No storage limit.", usedText)
     }
 
     private var libraryFreeSpaceText: String? {
         guard let available = libraryStatus?.availableBytes else { return nil }
-        return "\(Self.byteText(available)) free on this drive."
+        return L10nFormat("%@ free on this drive.", Self.byteText(available))
     }
 
     static func byteText(_ bytes: Int64) -> String {
@@ -191,7 +191,7 @@ extension SettingsView {
                         Text("Keep screen images for")
                             .font(.retraceCalloutMedium)
                             .foregroundColor(.retracePrimary)
-                        Text("Text stays searchable after its images expire. Text is kept: \(retentionDisplayTextFor(retentionDays).lowercased()) (Retention Policy below).")
+                        Text("Text stays searchable after its images expire. Text is kept: \(L10n(retentionDisplayTextFor(retentionDays)).lowercased()) (Retention Policy below).")
                             .font(.retraceCaption2)
                             .foregroundColor(.retraceSecondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -220,7 +220,7 @@ extension SettingsView {
                     Image(systemName: "chart.bar.doc.horizontal")
                         .font(.system(size: 11))
                         .foregroundColor(.retraceSecondary)
-                    Text(videoQualityEstimateText)
+                    Text(localizedStorageEstimateText)
                         .font(.retraceCaptionMedium)
                         .foregroundColor(.retracePrimary)
                 }
@@ -239,11 +239,11 @@ extension SettingsView {
             presenting: pendingPixelRetentionDays
         ) { days in
             Button("Cancel", role: .cancel) { pendingPixelRetentionDays = nil }
-            Button("Keep \(pixelRetentionLabel(days).lowercased())", role: .destructive) {
+            Button(L10nFormat("Keep %@", L10n(pixelRetentionLabel(days)).lowercased()), role: .destructive) {
                 applyPixelRetention(days)
             }
         } message: { days in
-            Text("Screen images older than \(pixelRetentionLabel(days).lowercased()) are removed at the next cleanup. Their text stays searchable.")
+            Text("Screen images older than \(L10n(pixelRetentionLabel(days)).lowercased()) are removed at the next cleanup. Their text stays searchable.")
         }
         .alert(
             "Lower the storage limit?",
@@ -254,11 +254,11 @@ extension SettingsView {
             presenting: pendingMaxStorageGB
         ) { gigabytes in
             Button("Cancel", role: .cancel) { pendingMaxStorageGB = nil }
-            Button("Use \(Self.storageCapLabel(Int(gigabytes)))", role: .destructive) {
+            Button(L10nFormat("Use %@", L10n(Self.storageCapLabel(Int(gigabytes)))), role: .destructive) {
                 applyStorageCap(gigabytes)
             }
         } message: { gigabytes in
-            Text("When the library is larger than \(Self.storageCapLabel(Int(gigabytes))), the oldest screen images are removed until it is 10% below the limit. Text stays searchable.")
+            Text(L10nFormat("When the library is larger than %@, the oldest screen images are removed until it is 10%% below the limit. Text stays searchable.", L10n(Self.storageCapLabel(Int(gigabytes)))))
         }
     }
 

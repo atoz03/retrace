@@ -802,7 +802,7 @@ public class MenuBarManager: ObservableObject {
         containerView.addSubview(iconView)
 
         // Label
-        let label = NSTextField(labelWithString: "Recording")
+        let label = NSTextField(labelWithString: AppDelegate.recordingMenuTitle)
         label.frame = NSRect(x: 40, y: 5, width: 70, height: 20)
         label.font = NSFont.systemFont(ofSize: 13)
         label.textColor = .labelColor
@@ -1083,9 +1083,9 @@ public class MenuBarManager: ObservableObject {
         let seconds = remainingSeconds % 60
 
         if hours > 0 {
-            return String(format: "Resumes in %d:%02d:%02d", hours, minutes, seconds)
+            return L10nFormat("Resumes in %d:%02d:%02d", hours, minutes, seconds)
         }
-        return String(format: "Resumes in %02d:%02d", minutes, seconds)
+        return L10nFormat("Resumes in %02d:%02d", minutes, seconds)
     }
 
     private func makeRecordingControlItems() -> [NSMenuItem] {
@@ -1144,19 +1144,19 @@ public class MenuBarManager: ObservableObject {
         truncatedTitleLimit: Int = 30
     ) -> String {
         guard state.isBlurBypassedForConsent else {
-            return state.canDisableFaceBlur ? "Disable Face Blurring This Call" : "Face Blurring Enabled"
+            return L10n(state.canDisableFaceBlur ? "Disable Face Blurring This Call" : "Face Blurring Enabled")
         }
 
         let trimmedTitle = state.title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedTitle.isEmpty else {
-            return "Blurring is disabled for this call"
+            return L10n("Blurring is disabled for this call")
         }
 
         let truncatedTitle = truncatedConferenceConsentCallTitle(
             trimmedTitle,
             limit: truncatedTitleLimit
         )
-        return "Blurring is disabled for '\(truncatedTitle)'"
+        return L10nFormat("Blurring is disabled for '%@'", truncatedTitle)
     }
 
     static func truncatedConferenceConsentCallTitle(
@@ -1632,7 +1632,7 @@ public class MenuBarManager: ObservableObject {
         panel.onEscape = {
             closePanel(false)
         }
-        let hostingController = NSHostingController(rootView: rootView)
+        let hostingController = NSHostingController(rootView: rootView.retraceAppLanguage())
         hostingController.view.wantsLayer = true
         hostingController.view.layer?.backgroundColor = NSColor.clear.cgColor
         if #available(macOS 10.15, *) {
@@ -1779,8 +1779,8 @@ public class MenuBarManager: ObservableObject {
         // Read status directly from thread-safe holder - no actor hop needed
         let status = coordinator.statusHolder.status
         statusItem?.button?.toolTip = status.isInterrupted
-            ? "Recording interrupted, retrying automatically"
-            : (status.isRunning ? "Recording" : "Recording off")
+            ? L10n("Recording interrupted, retrying automatically")
+            : L10n(status.isRunning ? "Recording" : "Recording off")
         if status.isRunning {
             isPausedByUser = false
             if scheduledResumeDate != nil {

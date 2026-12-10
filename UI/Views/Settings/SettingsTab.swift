@@ -36,6 +36,32 @@ public enum SettingsTab: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Fill of the sidebar icon tile (System Settings style: a solid tile with a white glyph).
+    var tileColor: Color {
+        switch self {
+        case .general: return Color(red: 142/255, green: 142/255, blue: 147/255)
+        case .capture: return Color(red: 255/255, green: 69/255, blue: 58/255)
+        case .storage: return Color(red: 94/255, green: 92/255, blue: 230/255)
+        case .privacy: return Color(red: 10/255, green: 132/255, blue: 255/255)
+        case .power: return Color(red: 48/255, green: 209/255, blue: 88/255)
+        case .tags: return Color(red: 255/255, green: 159/255, blue: 10/255)
+        case .advanced: return Color(red: 99/255, green: 110/255, blue: 130/255)
+        }
+    }
+
+    /// Filled SF Symbol drawn on the tile.
+    var tileIcon: String {
+        switch self {
+        case .general: return "gearshape.fill"
+        case .capture: return "record.circle"
+        case .storage: return "externaldrive.fill"
+        case .privacy: return "hand.raised.fill"
+        case .power: return "bolt.fill"
+        case .tags: return "tag.fill"
+        case .advanced: return "wrench.and.screwdriver.fill"
+        }
+    }
+
     var gradient: LinearGradient {
         switch self {
         case .general: return .retraceAccentGradient

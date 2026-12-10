@@ -70,14 +70,14 @@ public struct AnalyticsCard: View {
                     .minimumScaleFactor(0.7)
 
                 // Title
-                Text(title)
+                Text(L10n(title))
                     .font(.retraceCalloutMedium)
                     .foregroundColor(.retraceSecondary)
             }
 
             // Subtitle (optional)
             if let subtitle = subtitle {
-                Text(subtitle)
+                Text(L10n(subtitle))
                     .font(.retraceCaption2Medium)
                     .foregroundColor(.retraceSecondary.opacity(0.7))
                     .lineLimit(1)

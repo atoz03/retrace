@@ -8,7 +8,7 @@ import Carbon
 
 /// Softer button color that blends with the dark blue onboarding background
 /// A muted blue that's visible but not as sharp as the primary accent
-private let onboardingButtonColor = Color(red: 35/255, green: 75/255, blue: 145/255)
+private let onboardingButtonColor = Color(red: 10/255, green: 132/255, blue: 255/255)
 
 private struct AutomationPreflightTarget: Identifiable, Hashable, Sendable {
     let bundleID: String
@@ -222,14 +222,17 @@ public struct OnboardingView: View {
 
     public var body: some View {
         ZStack {
-            // Background with gradient orbs (matching dashboard style)
+            // Calm background matching the dashboard: graphite with a faint top sheen.
             ZStack {
                 Color.retraceBackground
-
-                // Dashboard-style ambient glow background
-                onboardingAmbientBackground(animated: currentStep == 1)
+                LinearGradient(
+                    colors: [Color.white.opacity(0.03), Color.clear],
+                    startPoint: .top,
+                    endPoint: UnitPoint(x: 0.5, y: 0.4)
+                )
             }
             .ignoresSafeArea()
+            .allowsHitTesting(false)
 
             VStack(spacing: 0) {
                 // Progress indicator
@@ -496,22 +499,27 @@ public struct OnboardingView: View {
 
     // MARK: - Progress Indicator
 
-    private var progressIndicator: some View {
-        HStack(spacing: .spacingS) {
-            Text("\(currentStep)/\(totalSteps)")
-                .font(.retraceCaption)
-                .foregroundColor(.retraceSecondary)
+    /// Steps the user actually walks through: the creator intro (2) and the early-alpha notice (9) are skipped,
+    /// and the Rewind import (7) only appears when Rewind data was found.
+    private var visibleOnboardingSteps: [Int] {
+        [1, 3, 4, 5, 6] + (hasRewindData == true ? [7] : []) + [8, 10]
+    }
 
-            // Progress dots
-            HStack(spacing: 6) {
-                ForEach(1...totalSteps, id: \.self) { step in
-                    Circle()
-                        .fill(step <= currentStep ? Color.retraceAccent : Color.retraceSecondaryColor)
-                        .frame(width: 8, height: 8)
-                }
+    private var progressIndicator: some View {
+        let steps = visibleOnboardingSteps
+        let position = steps.lastIndex(where: { $0 <= currentStep }) ?? 0
+
+        return HStack(spacing: 6) {
+            ForEach(Array(steps.enumerated()), id: \.element) { index, _ in
+                Capsule(style: .continuous)
+                    .fill(index <= position ? Color.retraceAccent : Color.white.opacity(0.14))
+                    .frame(width: index == position ? 22 : 6, height: 6)
             }
         }
+        .animation(.easeInOut(duration: 0.25), value: position)
         .padding(.horizontal, .spacingL)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(L10nFormat("Step %lld of %lld", position + 1, steps.count))
     }
 
     // MARK: - Step Content
@@ -841,7 +849,7 @@ public struct OnboardingView: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Text(title)
+                        Text(L10n(title))
                             .font(.retraceHeadline)
                             .foregroundColor(.retracePrimary)
 
@@ -850,7 +858,7 @@ public struct OnboardingView: View {
                             .foregroundColor(.retraceWarning)
                     }
 
-                    Text(subtitle)
+                    Text(L10n(subtitle))
                         .font(.retraceCaption)
                         .foregroundColor(.retraceSecondary)
                 }
@@ -1839,7 +1847,7 @@ public struct OnboardingView: View {
             Image(systemName: icon)
                 .font(.retraceCaption2)
                 .foregroundColor(color)
-            Text(text)
+            Text(L10n(text))
                 .font(.retraceBody)
                 .foregroundColor(.retracePrimary)
         }
@@ -1847,7 +1855,7 @@ public struct OnboardingView: View {
 
     private func featureSection(title: String, features: [(String, String, Color)]) -> some View {
         VStack(alignment: .leading, spacing: .spacingS) {
-            Text(title)
+            Text(L10n(title))
                 .font(.retraceHeadline)
                 .foregroundColor(.retracePrimary)
 
@@ -1856,7 +1864,7 @@ public struct OnboardingView: View {
                     Image(systemName: icon)
                         .font(.retraceCaption2)
                         .foregroundColor(color)
-                    Text(text)
+                    Text(L10n(text))
                         .font(.retraceBody)
                         .foregroundColor(.retracePrimary)
                 }
@@ -2104,7 +2112,7 @@ public struct OnboardingView: View {
     ) -> some View {
         HStack(spacing: .spacingL) {
             VStack(alignment: .leading, spacing: .spacingS) {
-                Text(label)
+                Text(L10n(label))
                     .font(.retraceHeadline)
                     .foregroundColor(.retracePrimary)
             }

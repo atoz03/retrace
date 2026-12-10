@@ -51,48 +51,64 @@ struct ModernSettingsCard<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 10) {
-                Group {
-                    if let customIcon {
-                        customIcon
-                    } else if let icon {
-                        Image(systemName: icon)
-                            .font(.retraceCalloutMedium)
-                            .foregroundColor(dangerous ? .retraceDanger : .retraceSecondary)
-                    }
+        VStack(alignment: .leading, spacing: 8) {
+            // Group header sits above the box, as in System Settings.
+            HStack(spacing: 6) {
+                if let customIcon {
+                    customIcon
+                        .frame(width: 14, height: 12, alignment: .center)
+                        .opacity(0.8)
+                } else if dangerous, let icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.retraceDanger)
                 }
-                .frame(width: 18, height: 16, alignment: .center)
 
                 Text(LocalizedStringKey(title))
-                    .font(.retraceBodyBold)
-                    .foregroundColor(dangerous ? .retraceDanger : .retracePrimary)
+                    .font(RetraceFont.font(size: 13, weight: .semibold))
+                    .foregroundColor(dangerous ? .retraceDanger : .retracePrimary.opacity(0.92))
 
-                Spacer()
+                Spacer(minLength: 8)
 
                 if let action = trailingAction, let actionIcon = trailingActionIcon {
                     Button(action: action) {
                         Image(systemName: actionIcon)
-                            .font(.system(size: 14))
-                            .foregroundColor(.white.opacity(0.5))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(.retraceSecondary)
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help(LocalizedStringKey(trailingActionTooltip ?? ""))
                 }
             }
+            .padding(.horizontal, 4)
 
-            content()
+            VStack(alignment: .leading, spacing: 14) {
+                content()
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: .cornerRadiusCard, style: .continuous)
+                    .fill(Color.retraceSurface)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: .cornerRadiusCard, style: .continuous)
+                    .strokeBorder(dangerous ? Color.retraceDanger.opacity(0.28) : Color.retraceHairline, lineWidth: 1)
+            )
         }
-        .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 16)
-                .fill(Color.white.opacity(0.03))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16)
-                .stroke(dangerous ? Color.retraceDanger.opacity(0.3) : Color.white.opacity(0.06), lineWidth: 1)
-        )
+    }
+}
+
+/// One-pixel row separator inside a settings card.
+struct SettingsRowDivider: View {
+    var body: some View {
+        Rectangle()
+            .fill(Color.retraceHairline)
+            .frame(height: 1)
     }
 }
 
@@ -156,9 +172,9 @@ struct ModernToggleRow: View {
     var badge: String? = nil
 
     var body: some View {
-        HStack(spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
+        HStack(alignment: .center, spacing: 16) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
                     Text(LocalizedStringKey(title))
                         .font(.retraceCalloutMedium)
                         .foregroundColor(disabled ? .retraceSecondary : .retracePrimary)
@@ -166,28 +182,32 @@ struct ModernToggleRow: View {
                     if let badge = badge {
                         Text(LocalizedStringKey(badge))
                             .font(.retraceTinyBold)
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Color.retraceAccent.opacity(0.3))
-                            .cornerRadius(4)
+                            .foregroundColor(.retraceAccent)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule().fill(Color.retraceAccent.opacity(0.14))
+                            )
                     }
                 }
 
-                Text(LocalizedStringKey(subtitle))
-                    .font(.retraceCaption2)
-                    .foregroundColor(.retraceSecondary)
+                if !subtitle.isEmpty {
+                    Text(LocalizedStringKey(subtitle))
+                        .font(.retraceCaption2)
+                        .foregroundColor(.retraceSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
-            Spacer()
+            Spacer(minLength: 12)
 
             Toggle("", isOn: $isOn)
                 .labelsHidden()
                 .toggleStyle(SwitchToggleStyle(tint: .retraceAccent))
-                .scaleEffect(0.85)
+                .controlSize(.small)
                 .disabled(disabled)
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 1)
     }
 }
 
@@ -206,10 +226,12 @@ struct ModernShortcutRow: View {
             Text(shortcut)
                 .font(.retraceMono)
                 .foregroundColor(.retraceSecondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color.white.opacity(0.05))
-                .cornerRadius(6)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.retraceControlFill)
+                )
         }
     }
 }
@@ -235,28 +257,32 @@ struct ModernPermissionRow: View {
                     HStack(spacing: 8) {
                         Circle()
                             .fill(Color.retraceSuccess)
-                            .frame(width: 8, height: 8)
+                            .frame(width: 6, height: 6)
 
                         Text(LocalizedStringKey(status.rawValue))
                             .font(.retraceCaptionMedium)
-                            .foregroundColor(.retraceSuccess)
+                            .foregroundColor(.retraceSecondary)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
                     .frame(width: Self.grantedControlWidth)
-                    .background(Color.retraceSuccess.opacity(0.1))
-                    .cornerRadius(8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color.retraceControlFill)
+                    )
                     .opacity((openSettingsAction != nil && isHoveringGrantedControl) ? 0 : 1)
 
                     if let openSettingsAction {
                         Button(action: openSettingsAction) {
                             Text("Change")
-                                .font(.retraceCaption2Bold)
-                                .foregroundColor(.white)
-                                .padding(.vertical, 6)
+                                .font(.retraceCaptionMedium)
+                                .foregroundColor(.retracePrimary)
+                                .padding(.vertical, 5)
                                 .frame(width: Self.grantedControlWidth)
-                                .background(Color.retraceAccent)
-                                .cornerRadius(6)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(Color.white.opacity(0.12))
+                                )
                         }
                         .buttonStyle(.plain)
                         .opacity(isHoveringGrantedControl ? 1 : 0)
@@ -271,41 +297,41 @@ struct ModernPermissionRow: View {
                 }
             } else {
                 HStack(spacing: 12) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         Circle()
                             .fill(Color.retraceWarning)
-                            .frame(width: 8, height: 8)
+                            .frame(width: 6, height: 6)
 
                         Text("Not Enabled")
                             .font(.retraceCaptionMedium)
                             .foregroundColor(.retraceWarning)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(Color.retraceWarning.opacity(0.1))
-                    .cornerRadius(8)
 
                     if let action = enableAction {
                         Button(action: action) {
                             Text("Enable")
-                                .font(.retraceCaption2Bold)
+                                .font(.retraceCaptionMedium)
                                 .foregroundColor(.white)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 6)
-                                .background(Color.retraceAccent)
-                                .cornerRadius(6)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(Color.retraceAccent)
+                                )
                         }
                         .buttonStyle(.plain)
                     }
 
                     if let settingsAction = openSettingsAction {
                         Button(action: settingsAction) {
-                            Image(systemName: "gear")
-                                .font(.retraceCaption2Medium)
+                            Image(systemName: "gearshape")
+                                .font(.system(size: 11, weight: .medium))
                                 .foregroundColor(.retraceSecondary)
-                                .padding(6)
-                                .background(Color.white.opacity(0.05))
-                                .cornerRadius(6)
+                                .frame(width: 24, height: 24)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(Color.retraceControlFill)
+                                )
                         }
                         .buttonStyle(.plain)
                         .help("Open System Settings")
@@ -327,26 +353,24 @@ struct ModernSlider: View {
     var body: some View {
         GeometryReader { geometry in
             let trackWidth = geometry.size.width
+            let thumbSize: CGFloat = 16
             let thumbPosition = trackWidth * progress
 
             ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 4)
-                    .fill(Color.white.opacity(0.08))
-                    .frame(height: 6)
+                Capsule()
+                    .fill(Color.white.opacity(0.10))
+                    .frame(height: 4)
 
-                RoundedRectangle(cornerRadius: 4)
-                    .fill(LinearGradient.retraceAccentGradient)
-                    .frame(width: max(0, thumbPosition), height: 6)
+                Capsule()
+                    .fill(Color.retraceAccent)
+                    .frame(width: max(0, thumbPosition), height: 4)
 
                 Circle()
-                    .fill(Color.retraceAccent)
-                    .frame(width: isDragging ? 16 : 14, height: isDragging ? 16 : 14)
-                    .overlay(
-                        Circle()
-                            .stroke(Color.white.opacity(0.3), lineWidth: 2)
-                    )
-                    .shadow(color: Color.retraceAccent.opacity(0.5), radius: isDragging ? 6 : 4)
-                    .offset(x: max(0, min(thumbPosition - 7, trackWidth - 14)))
+                    .fill(Color.white)
+                    .frame(width: thumbSize, height: thumbSize)
+                    .shadow(color: Color.black.opacity(0.35), radius: isDragging ? 3 : 2, y: 1)
+                    .scaleEffect(isDragging ? 1.08 : 1)
+                    .offset(x: max(0, min(thumbPosition - thumbSize / 2, trackWidth - thumbSize)))
             }
             .frame(height: 20)
             .contentShape(Rectangle())
@@ -365,6 +389,7 @@ struct ModernSlider: View {
                         }
                     }
             )
+            .animation(.easeOut(duration: 0.12), value: isDragging)
         }
         .frame(height: 20)
     }
@@ -374,32 +399,39 @@ struct ModernSlider: View {
     }
 }
 
+/// Compact segmented control in the style of macOS: a recessed track with a raised selected segment.
 struct ModernSegmentedPicker<T: Hashable, Content: View>: View {
     @Binding var selection: T
     let options: [T]
     @ViewBuilder let label: (T) -> Content
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
             ForEach(options, id: \.self) { option in
+                let isSelected = selection == option
                 Button(action: { selection = option }) {
                     label(option)
-                        .font(selection == option ? .retraceCaptionBold : .retraceCaptionMedium)
-                        .foregroundColor(selection == option ? .retracePrimary : .retraceSecondary)
-                        .frame(maxWidth: .infinity, minHeight: 36)
-                        .padding(.vertical, 10)
+                        .font(isSelected ? .retraceCaptionBold : .retraceCaptionMedium)
+                        .foregroundColor(isSelected ? .retracePrimary : .retraceSecondary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, minHeight: 24)
+                        .padding(.vertical, 2)
                         .background(
-                            RoundedRectangle(cornerRadius: 8)
-                                .fill(selection == option ? Color.white.opacity(0.1) : Color.clear)
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(isSelected ? Color.white.opacity(0.14) : Color.clear)
+                                .shadow(color: isSelected ? Color.black.opacity(0.25) : .clear, radius: 1, y: 1)
                         )
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(4)
-        .background(Color.white.opacity(0.05))
-        .cornerRadius(10)
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.retraceControlFill)
+        )
+        .animation(.easeOut(duration: 0.12), value: selection)
     }
 }
 
@@ -419,24 +451,26 @@ struct ModernDropdown: View {
                 }
             }
         } label: {
-            HStack {
+            HStack(spacing: 8) {
                 Text(LocalizedStringKey(options.first(where: { $0.0 == selection })?.1 ?? ""))
                     .font(.retraceCalloutMedium)
                     .foregroundColor(.retracePrimary)
 
-                Spacer()
+                Spacer(minLength: 4)
 
-                Image(systemName: "chevron.down")
-                    .font(.retraceCaption2Medium)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
                     .foregroundColor(.retraceSecondary)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(Color.white.opacity(0.05))
-            .cornerRadius(10)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.retraceControlFill)
+            )
             .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(Color.retraceHairline, lineWidth: 1)
             )
         }
         .menuStyle(.borderlessButton)
@@ -453,27 +487,34 @@ struct ModernButton: View {
         case primary, secondary, danger
     }
 
+    @State private var isHovering = false
+
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 if let icon = icon {
                     Image(systemName: icon)
-                        .font(.retraceCaptionMedium)
+                        .font(.system(size: 11, weight: .medium))
                 }
                 Text(LocalizedStringKey(title))
                     .font(.retraceCaptionMedium)
+                    .lineLimit(1)
             }
             .foregroundColor(foregroundColor)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .background(backgroundColor)
-            .cornerRadius(10)
-            .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(borderColor, lineWidth: 1)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(backgroundColor)
             )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(borderColor, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
     }
 
     private var foregroundColor: Color {
@@ -486,79 +527,159 @@ struct ModernButton: View {
 
     private var backgroundColor: Color {
         switch style {
-        case .primary: return .retraceAccent
-        case .secondary: return Color.white.opacity(0.05)
-        case .danger: return Color.retraceDanger.opacity(0.1)
+        case .primary: return Color.retraceAccent.opacity(isHovering ? 0.88 : 1)
+        case .secondary: return Color.white.opacity(isHovering ? 0.12 : 0.08)
+        case .danger: return Color.retraceDanger.opacity(isHovering ? 0.16 : 0.10)
         }
     }
 
     private var borderColor: Color {
         switch style {
         case .primary: return Color.clear
-        case .secondary: return Color.white.opacity(0.08)
-        case .danger: return Color.retraceDanger.opacity(0.3)
+        case .secondary: return Color.retraceHairline
+        case .danger: return Color.retraceDanger.opacity(0.28)
         }
     }
 }
 
+/// A settings row: a title (with an optional one-line caption) on the left and its control on the right.
+struct SettingsControlRow<Trailing: View>: View {
+    let title: String
+    var caption: String? = nil
+    @ViewBuilder let trailing: () -> Trailing
+
+    init(title: String, caption: String? = nil, @ViewBuilder trailing: @escaping () -> Trailing) {
+        self.title = title
+        self.caption = caption
+        self.trailing = trailing
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 16) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(LocalizedStringKey(title))
+                    .font(.retraceCalloutMedium)
+                    .foregroundColor(.retracePrimary)
+                if let caption, !caption.isEmpty {
+                    Text(LocalizedStringKey(caption))
+                        .font(.retraceCaption2)
+                        .foregroundColor(.retraceSecondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            trailing()
+        }
+    }
+}
+
+/// Interface font menu: system pairings and the Chinese families macOS provides. Families macOS offers as
+/// downloads (Kaiti SC, Yuanti SC) are fetched through Core Text the first time they are chosen.
 struct FontStylePicker: View {
     @Binding var selection: RetraceFontStyle
+    @State private var activatingStyle: RetraceFontStyle?
+    @State private var unavailableStyle: RetraceFontStyle?
+
+    static let latinStyles: [RetraceFontStyle] = [.default, .rounded, .serif, .mono]
+    static let chineseStyles: [RetraceFontStyle] = [.pingFang, .hiragino, .heiti, .songti, .kaiti, .yuanti]
 
     var body: some View {
         HStack(spacing: 8) {
-            ForEach(RetraceFontStyle.allCases) { style in
-                Button(action: {
-                    selection = style
-                }) {
-                    VStack(spacing: 8) {
-                        Text(L10n("Aa"))
-                            .font(.system(size: 24, weight: .semibold, design: style.design))
-                            .foregroundColor(selection == style ? .retracePrimary : .retraceSecondary)
+            if activatingStyle != nil {
+                ProgressView()
+                    .controlSize(.small)
+                    .help(L10n("Downloading font…"))
+            } else if let unavailableStyle {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11))
+                    .foregroundColor(.retraceWarning)
+                    .help(L10nFormat("%@ is not available on this Mac.", L10n(unavailableStyle.displayName)))
+            }
 
-                        VStack(spacing: 2) {
-                            Text(LocalizedStringKey(style.displayName))
-                                .font(.system(size: 11, weight: .semibold, design: style.design))
-                                .foregroundColor(selection == style ? .retracePrimary : .retraceSecondary)
-
-                            Text(LocalizedStringKey(style.description))
-                                .font(.system(size: 10, weight: .regular, design: style.design))
-                                .foregroundColor(.retraceSecondary)
-                                .lineLimit(1)
-                        }
+            Picker("", selection: Binding(get: { selection }, set: { choose($0) })) {
+                Section(L10n("System Fonts")) {
+                    ForEach(Self.latinStyles) { style in
+                        Text(verbatim: title(for: style)).tag(style)
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10)
-                            .fill(selection == style ? Color.white.opacity(0.08) : Color.clear)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10)
-                            .stroke(selection == style ? Color.retraceAccent.opacity(0.5) : Color.clear, lineWidth: 1.5)
-                    )
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                Section(L10n("Chinese Fonts")) {
+                    ForEach(Self.chineseStyles) { style in
+                        Text(verbatim: title(for: style)).tag(style)
+                    }
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .fixedSize()
+            .disabled(activatingStyle != nil)
+        }
+    }
+
+    private func title(for style: RetraceFontStyle) -> String {
+        let name = L10n(style.displayName)
+        return style.isInstalled ? name : L10nFormat("%@ (Download)", name)
+    }
+
+    private func choose(_ style: RetraceFontStyle) {
+        guard style != selection else { return }
+        unavailableStyle = nil
+        guard !style.isInstalled, let family = style.familyName else {
+            selection = style
+            return
+        }
+        activatingStyle = style
+        RetraceFont.activateSystemFamily(family) { available in
+            activatingStyle = nil
+            if available {
+                selection = style
+            } else {
+                unavailableStyle = style
             }
         }
-        .padding(6)
-        .background(Color.white.opacity(0.03))
-        .cornerRadius(12)
     }
 }
 
+/// Live sample of an interface font: Chinese, Latin and figures together.
+struct FontStylePreview: View {
+    let style: RetraceFontStyle
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: "屏幕回溯，一搜即得 · Search everything you've seen")
+                .font(RetraceFont.font(size: 15, weight: .semibold, style: style))
+                .foregroundColor(.retracePrimary)
+            Text(verbatim: "永和九年，岁在癸丑 — The quick brown fox jumps over the lazy dog 0123456789")
+                .font(RetraceFont.font(size: 12, weight: .regular, style: style))
+                .foregroundColor(.retraceSecondary)
+        }
+        .lineLimit(1)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.black.opacity(0.16))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.retraceHairline, lineWidth: 1)
+        )
+        .accessibilityHidden(true)
+    }
+}
+
+/// Accent color picker: small swatches in the style of the macOS accent color control.
 struct ColorThemePicker: View {
     @Binding var selection: MilestoneCelebrationManager.ColorTheme
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
             ForEach(MilestoneCelebrationManager.ColorTheme.allCases) { theme in
                 themeOptionButton(for: theme)
             }
         }
-        .padding(6)
-        .background(Color.white.opacity(0.03))
-        .cornerRadius(12)
     }
 
     @ViewBuilder
@@ -568,28 +689,26 @@ struct ColorThemePicker: View {
         Button(action: {
             selection = theme
         }) {
-            VStack(spacing: 8) {
+            ZStack {
                 Circle()
                     .fill(theme.glowColor)
-                    .frame(width: 32, height: 32)
-
-                Text(LocalizedStringKey(theme.displayName))
-                    .font(.retraceCaptionBold)
-                    .foregroundColor(isSelected ? .retracePrimary : .retraceSecondary)
+                    .frame(width: 18, height: 18)
+                if isSelected {
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: 6, height: 6)
+                }
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
-            .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(isSelected ? Color.white.opacity(0.08) : Color.clear)
-            )
+            .frame(width: 24, height: 24)
             .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(isSelected ? theme.glowColor.opacity(0.5) : Color.clear, lineWidth: 1.5)
+                Circle()
+                    .strokeBorder(isSelected ? theme.glowColor.opacity(0.9) : Color.clear, lineWidth: 1.5)
             )
-            .contentShape(Rectangle())
+            .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .help(L10n(theme.displayName))
+        .accessibilityLabel(L10n(theme.displayName))
     }
 }
 
@@ -598,16 +717,17 @@ struct CaptureIntervalPicker: View {
     static let intervals: [Double] = [2, 5, 10, 15, 30, 60, 0]
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 2) {
             ForEach(Self.intervals, id: \.self) { interval in
-                Text(Self.intervalLabel(interval))
-                    .font(selectedInterval == interval ? .retraceCalloutBold : .retraceCalloutMedium)
-                    .foregroundColor(selectedInterval == interval ? .retracePrimary : .retraceSecondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
+                let isSelected = selectedInterval == interval
+                Text(LocalizedStringKey(Self.intervalLabel(interval)))
+                    .font(isSelected ? .retraceCaptionBold : .retraceCaptionMedium)
+                    .foregroundColor(isSelected ? .retracePrimary : .retraceSecondary)
+                    .frame(maxWidth: .infinity, minHeight: 24)
+                    .padding(.vertical, 2)
                     .background(
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(selectedInterval == interval ? Color.white.opacity(0.1) : Color.clear)
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(isSelected ? Color.white.opacity(0.14) : Color.clear)
                     )
                     .contentShape(Rectangle())
                     .onTapGesture {
@@ -615,9 +735,11 @@ struct CaptureIntervalPicker: View {
                     }
             }
         }
-        .padding(4)
-        .background(Color.white.opacity(0.05))
-        .cornerRadius(10)
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.retraceControlFill)
+        )
     }
 
     static func intervalLabel(_ interval: Double) -> String {
@@ -640,16 +762,17 @@ struct PauseReminderDelayPicker: View {
     ]
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 2) {
             ForEach(options, id: \.minutes) { option in
+                let isSelected = selectedMinutes == option.minutes
                 Text(LocalizedStringKey(option.label))
-                    .font(selectedMinutes == option.minutes ? .retraceCalloutBold : .retraceCalloutMedium)
-                    .foregroundColor(selectedMinutes == option.minutes ? .retracePrimary : .retraceSecondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
+                    .font(isSelected ? .retraceCaptionBold : .retraceCaptionMedium)
+                    .foregroundColor(isSelected ? .retracePrimary : .retraceSecondary)
+                    .frame(maxWidth: .infinity, minHeight: 24)
+                    .padding(.vertical, 2)
                     .background(
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(selectedMinutes == option.minutes ? Color.white.opacity(0.1) : Color.clear)
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(isSelected ? Color.white.opacity(0.14) : Color.clear)
                     )
                     .contentShape(Rectangle())
                     .onTapGesture {
@@ -657,9 +780,11 @@ struct PauseReminderDelayPicker: View {
                     }
             }
         }
-        .padding(4)
-        .background(Color.white.opacity(0.05))
-        .cornerRadius(10)
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.retraceControlFill)
+        )
     }
 }
 
@@ -689,25 +814,21 @@ struct RetentionPolicyPicker: View {
 
                 ZStack(alignment: .leading) {
                     RoundedRectangle(cornerRadius: 3)
-                        .fill(Color.white.opacity(0.08))
+                        .fill(Color.white.opacity(0.10))
                         .frame(width: trackWidth, height: 4)
                         .offset(x: horizontalInset)
 
                     RoundedRectangle(cornerRadius: 3)
-                        .fill(LinearGradient.retraceAccentGradient)
+                        .fill(Color.retraceAccent)
                         .frame(width: max(0, CGFloat(sliderIndex) * segmentWidth), height: 4)
                         .offset(x: horizontalInset)
 
                     HStack(spacing: 0) {
                         ForEach(0..<options.count, id: \.self) { index in
                             Circle()
-                                .fill(index <= Int(sliderIndex) ? Color.retraceAccent : Color.white.opacity(0.3))
-                                .frame(width: index == Int(sliderIndex) ? 14 : 8, height: index == Int(sliderIndex) ? 14 : 8)
-                                .overlay(
-                                    Circle()
-                                        .stroke(Color.white.opacity(0.2), lineWidth: index == Int(sliderIndex) ? 2 : 0)
-                                )
-                                .shadow(color: index == Int(sliderIndex) ? Color.retraceAccent.opacity(0.5) : .clear, radius: 4)
+                                .fill(index == Int(sliderIndex) ? Color.white : (index < Int(sliderIndex) ? Color.retraceAccent : Color.white.opacity(0.22)))
+                                .frame(width: index == Int(sliderIndex) ? 16 : 6, height: index == Int(sliderIndex) ? 16 : 6)
+                                .shadow(color: index == Int(sliderIndex) ? Color.black.opacity(0.35) : .clear, radius: 2, y: 1)
                                 .frame(maxWidth: .infinity)
                         }
                     }

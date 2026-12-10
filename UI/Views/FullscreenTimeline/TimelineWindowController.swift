@@ -2045,6 +2045,7 @@ public class TimelineWindowController: NSObject {
             }
         )
         .environmentObject(coordinatorWrapper)
+        .retraceAppLanguage()
 
         let hostingView = FirstMouseHostingView(rootView: timelineView)
         hostingView.frame = window.contentView?.bounds ?? .zero
@@ -3922,26 +3923,39 @@ extension TimelineWindowController {
 
         let orientationRaw = Self.timelineSettingsStore.string(forKey: "timelineScrollOrientation") ?? "horizontal"
         let orientation = TimelineScrollOrientation(rawValue: orientationRaw) ?? .horizontal
-        let delta: Double
+        let deltaX = event.scrollingDeltaX
+        let deltaY = event.scrollingDeltaY
+
+        // A classic mouse wheel scrolls on one axis only and reports no gesture phases (trackpads and Magic Mouse
+        // always do). Over the timeline window itself (the local monitor), let such a wheel scrub along the
+        // configured axis. Trackpad swipes, inner scroll views (handled before this point) and the global
+        // monitor keep their behavior.
+        let isPhaselessWheel = !event.hasPreciseScrollingDeltas
+            || (event.phase.isEmpty && event.momentumPhase.isEmpty)
+        let mapsWheelToTimelineAxis = source == "LOCAL" && isPhaselessWheel
+        var mappedWheelAxis = false
+
+        var delta: Double
         switch orientation {
         case .horizontal:
-            // Prefer horizontal swipe; fall back to vertical wheel so standard mouse scroll wheels scrub left/right.
-            if abs(event.scrollingDeltaX) > 0.001 {
-                delta = -event.scrollingDeltaX
-            } else {
-                delta = -event.scrollingDeltaY
+            // Default behavior: left/right swipes move timeline.
+            delta = -deltaX
+            if mapsWheelToTimelineAxis, abs(deltaX) < 0.001, abs(deltaY) > 0.001 {
+                delta = -deltaY
+                mappedWheelAxis = true
             }
         case .vertical:
-            // Prefer vertical scroll; fall back to horizontal swipe if vertical delta is zero.
-            if abs(event.scrollingDeltaY) > 0.001 {
-                delta = -event.scrollingDeltaY
-            } else {
-                delta = -event.scrollingDeltaX
+            // Optional behavior: up/down swipes move timeline.
+            delta = -deltaY
+            if mapsWheelToTimelineAxis, abs(deltaY) < 0.001, abs(deltaX) > 0.001 {
+                delta = -deltaX
+                mappedWheelAxis = true
             }
         }
 
         // --- Scroll orientation mismatch detection ---
-        if !hasShownScrollOrientationHint {
+        // A mapped mouse wheel already scrubs, so it never suggests switching the orientation setting.
+        if !hasShownScrollOrientationHint && !mappedWheelAxis {
             let wrongAxisMag = abs(orientation == .horizontal ? event.scrollingDeltaY : event.scrollingDeltaX)
             let rightAxisMag = abs(orientation == .horizontal ? event.scrollingDeltaX : event.scrollingDeltaY)
 

@@ -149,14 +149,14 @@ struct StorageHealthBannerState: Equatable {
         let availableText = String(format: "%.2f", availableGB)
 
         if shouldStop {
-            return "Recording is interrupted because storage is critically low (\(availableText) GB free). Free up disk space; recording will retry automatically."
+            return L10nFormat("Recording is interrupted because storage is critically low (%@ GB free). Free up disk space; recording will retry automatically.", availableText)
         }
 
         switch severity {
         case .warning:
-            return "Storage is running low (\(availableText) GB free). Free space soon to avoid interrupted recording."
+            return L10nFormat("Storage is running low (%@ GB free). Free space soon to avoid interrupted recording.", availableText)
         case .critical:
-            return "Storage is critically low (\(availableText) GB free). Recording may be interrupted until space is freed."
+            return L10nFormat("Storage is critically low (%@ GB free). Recording may be interrupted until space is freed.", availableText)
         }
     }
 }

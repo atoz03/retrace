@@ -96,17 +96,29 @@ extension SettingsView {
 
     var pauseReminderDisplayText: String {
         if pauseReminderDelayMinutes == 0 {
-            return "Never"
+            return L10n("Never")
         } else if pauseReminderDelayMinutes < 60 {
-            return "\(Int(pauseReminderDelayMinutes)) min"
+            return L10nFormat("%lld min", Int(pauseReminderDelayMinutes))
         } else {
             let hours = Int(pauseReminderDelayMinutes / 60)
-            return "\(hours) hr"
+            return L10nFormat("%lld hr", hours)
         }
     }
 
     var captureIntervalDisplayText: String {
         Self.captureIntervalDisplayText(for: captureIntervalSeconds)
+    }
+
+    /// `captureIntervalDisplayText` in the interface language; the static English form stays for tests and logs.
+    var localizedCaptureIntervalDisplayText: String {
+        let seconds = captureIntervalSeconds
+        if seconds <= 0 {
+            return L10n("None")
+        } else if seconds >= 60 {
+            return L10nFormat("Every %lld min", Int(seconds / 60))
+        } else {
+            return L10nFormat("Every %lld s", Int(seconds))
+        }
     }
 
     static func captureIntervalDisplayText(for captureIntervalSeconds: Double) -> String {
@@ -431,8 +443,30 @@ extension SettingsView {
         Self.captureStorageEstimateText(captureStorageEstimateInput)
     }
 
+    /// The estimate shown in Settings, in the interface language (`captureStorageEstimateText` stays English for tests).
     var storageEstimateValueText: String {
-        videoQualityEstimateText.replacingOccurrences(of: "Estimated: ", with: "")
+        Self.localizedStorageEstimateValue(range: storageEstimateRange, capGB: maxStorageGB)
+    }
+
+    var localizedStorageEstimateText: String {
+        L10nFormat("Estimated: %@", storageEstimateValueText)
+    }
+
+    static func localizedStorageEstimateValue(range: StorageEstimateRange, capGB: Double) -> String {
+        let lowStr = String(format: "%.1f", range.lowGB)
+        let highStr = String(format: "%.1f", range.highGB)
+        var text: String
+        if range.highGB < 0.1 {
+            text = L10n("<0.1 GB after 30 days")
+        } else if lowStr == highStr {
+            text = L10nFormat("~%@ GB after 30 days", lowStr)
+        } else {
+            text = L10nFormat("~%@ to %@ GB after 30 days", lowStr, highStr)
+        }
+        if capGB > 0, range.highGB >= capGB - 0.0001 {
+            text += L10n(" (storage limit)")
+        }
+        return text
     }
 
     var storageEstimateRange: StorageEstimateRange {

@@ -33,7 +33,7 @@ extension SettingsView {
             if count == 0 {
                 Text("This tag is not applied to any segments.")
             } else {
-                Text("This tag is applied to \(count) segment\(count == 1 ? "" : "s"). The segments will remain, but the tag will be removed from them.")
+                Text(L10nFormat(count == 1 ? "This tag is applied to %lld segment. The segments will remain, but the tag will be removed from them." : "This tag is applied to %lld segments. The segments will remain, but the tag will be removed from them.", count))
             }
         }
     }
@@ -143,7 +143,7 @@ extension SettingsView {
                     .foregroundColor(.retracePrimary)
 
                 let count = tagSegmentCounts[tag.id] ?? 0
-                Text("\(count) segment\(count == 1 ? "" : "s")")
+                Text(L10nFormat(count == 1 ? "%lld segment" : "%lld segments", count))
                     .font(.retraceCaption2)
                     .foregroundColor(.retraceSecondary)
             }

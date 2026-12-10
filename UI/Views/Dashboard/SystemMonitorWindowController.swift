@@ -102,11 +102,11 @@ public class SystemMonitorWindowController: NSObject {
 
     private func createWindow(coordinator: AppCoordinator) -> NSWindow {
         let content = SystemMonitorView(coordinator: coordinator)
-        let hostingController = NSHostingController(rootView: content)
+        let hostingController = NSHostingController(rootView: content.retraceAppLanguage())
 
         let window = NSWindow(contentViewController: hostingController)
 
-        window.title = "System Monitor"
+        window.title = L10n("System Monitor")
         window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
         window.setContentSize(NSSize(width: 1220, height: 700))
         window.minSize = NSSize(width: 1220, height: 700)

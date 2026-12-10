@@ -66,6 +66,9 @@ public struct SettingsView: View {
     // Font style - tracked as @State to trigger view refresh on change
     @State var fontStyle: RetraceFontStyle = RetraceFont.currentStyle
 
+    // Interface language (Settings > General > Language)
+    @ObservedObject var appLanguageModel = AppLanguageModel.shared
+
     // Refresh ID to force view recreation when font or color theme changes
     @State var appearanceRefreshID = UUID()
 
@@ -294,7 +297,7 @@ public struct SettingsView: View {
 
     var customRewindCutoffWarningText: String {
         let formattedCutoff = rewindCutoffDateSelection.formatted(date: .abbreviated, time: .omitted)
-        return "When Rewind data is enabled, any native Retrace data before \(formattedCutoff) will not be available."
+        return L10nFormat("When Rewind data is enabled, any native Retrace data before %@ will not be available.", formattedCutoff)
     }
 
     // Permission states
@@ -408,24 +411,8 @@ public struct SettingsView: View {
     }
 
     var settingsBackground: some View {
-        ZStack {
-            themeBaseBackground
-
-            // Subtle gradient orb
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [Color.retraceAccent.opacity(0.05), Color.clear],
-                        center: .center,
-                        startRadius: 0,
-                        endRadius: 400
-                    )
-                )
-                .frame(width: 800, height: 800)
-                .offset(x: 200, y: -100)
-                .blur(radius: 80)
-        }
-        .ignoresSafeArea()
+        themeBaseBackground
+            .ignoresSafeArea()
     }
 
     var settingsShell: some View {
@@ -436,11 +423,11 @@ public struct SettingsView: View {
             HStack(spacing: 0) {
                 // Sidebar
                 sidebar
-                    .frame(width: 220)
+                    .frame(width: 210)
 
                 // Divider
                 Rectangle()
-                    .fill(Color.white.opacity(0.06))
+                    .fill(Color.retraceHairline)
                     .frame(width: 1)
 
                 // Content
@@ -507,7 +494,7 @@ public struct SettingsView: View {
                     Image(systemName: settingsToastIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(settingsToastIsError ? .orange : .green)
-                    Text(message)
+                    Text(L10n(message))
                         .font(.retraceCaption)
                         .foregroundColor(.retracePrimary)
                 }

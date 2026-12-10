@@ -68,7 +68,7 @@ struct ProcessCPUSummaryCard: View {
                 .background(Color.white.opacity(0.06))
 
             VStack(alignment: .leading, spacing: 12) {
-            Text("Now % is the latest sampled share of total machine capacity (\(max(snapshot.logicalCoreCount, 1)) cores). Avg % is the window average. Energy is cumulative per-process estimate.")
+            Text(L10nFormat("Now %% is the latest sampled share of total machine capacity (%lld cores). Avg %% is the window average. Energy is cumulative per-process estimate.", max(snapshot.logicalCoreCount, 1)))
                 .font(.system(size: 11, weight: .medium))
                 .foregroundColor(.retraceSecondary.opacity(0.9))
 

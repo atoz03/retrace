@@ -105,7 +105,7 @@ struct AppSessionsDetailView: View {
                     if subtitle == nil {
                         Label(formatDuration(app.duration), systemImage: "clock")
                     }
-                    Label("\(totalSessionCount) session\(totalSessionCount == 1 ? "" : "s")", systemImage: "rectangle.stack")
+                    Label(L10nFormat(totalSessionCount == 1 ? "%lld session" : "%lld sessions", totalSessionCount), systemImage: "rectangle.stack")
                 }
                 .font(.retraceCaptionMedium)
                 .foregroundColor(.retraceSecondary)

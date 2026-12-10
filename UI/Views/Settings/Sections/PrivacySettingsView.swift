@@ -28,7 +28,7 @@ struct QuickDeleteButton: View {
                 if isThisDeleting {
                     SpinnerView(size: 14, lineWidth: 2, color: .retraceDanger)
                 } else {
-                    Text(title)
+                    Text(L10n(title))
                         .font(.retraceCaptionMedium)
                 }
             }
@@ -185,8 +185,8 @@ extension SettingsView {
         }
         .alert(item: $quickDeleteConfirmation) { option in
             Alert(
-                title: Text("Delete \(option.displayName)?"),
-                message: Text("This will permanently delete all recordings from the \(option.displayName.lowercased()). This action cannot be undone."),
+                title: Text("Delete \(L10n(option.displayName))?"),
+                message: Text("This will permanently delete all recordings from the \(L10n(option.displayName).lowercased()). This action cannot be undone."),
                 primaryButton: .destructive(Text("Delete")) {
                     performQuickDelete(option: option)
                 },

@@ -134,6 +134,8 @@ public struct TimelineTapeView: View {
             let buffer = geometry.size.width
             let cullingLeftX = visibleLeftX - buffer
             let cullingRightX = visibleRightX + buffer
+            // Thumbnails only near what is on screen: a quarter screen either side.
+            let thumbnailWindow = (visibleLeftX - buffer / 4)...(visibleRightX + buffer / 4)
             let tagsByID = viewModel.availableTagsByID
 
             ZStack(alignment: .leading) {
@@ -154,6 +156,7 @@ public struct TimelineTapeView: View {
                         item: item,
                         cullingLeftX: cullingLeftX,
                         cullingRightX: cullingRightX,
+                        thumbnailWindow: thumbnailWindow,
                         tagsByID: tagsByID
                     )
                         .offset(x: item.leftX)
@@ -254,6 +257,7 @@ public struct TimelineTapeView: View {
         item: TapeBlockLayout,
         cullingLeftX: CGFloat,
         cullingRightX: CGFloat,
+        thumbnailWindow: ClosedRange<CGFloat>,
         tagsByID: [Int64: Tag]
     ) -> some View {
         let hoverExtension: CGFloat = 36
@@ -289,12 +293,47 @@ public struct TimelineTapeView: View {
         // Check if block is completely outside visible range
         let blockVisible = blockRightX >= cullingLeftX && blockLeftX <= cullingRightX
 
+        // Filmstrip tiles for the part of the block near the screen (display only, never hit-tested).
+        let thumbnailTiles: [TapeThumbnailTileSpec]
+        if blockVisible && !isHidingBlock
+            && blockRightX >= thumbnailWindow.lowerBound && blockLeftX <= thumbnailWindow.upperBound {
+            thumbnailTiles = TimelineTapeThumbnailStrip.tiles(
+                blockStartIndex: block.startIndex,
+                frameCount: block.frameCount,
+                blockWidth: blockWidth,
+                framePixelWidth: framePixelWidth,
+                tapeHeight: tapeHeight,
+                visibleRange: (thumbnailWindow.lowerBound - blockLeftX)...(thumbnailWindow.upperBound - blockLeftX),
+                request: thumbnailRequest(at:)
+            )
+        } else {
+            thumbnailTiles = []
+        }
+
         return ZStack {
             // Background block
-            RoundedRectangle(cornerRadius: 4)
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
                 .fill(color)
                 .frame(width: blockWidth, height: tapeHeight)
                 .opacity(isCurrentBlock || isSelectedBlock ? 1.0 : 0.7)
+
+            if !thumbnailTiles.isEmpty {
+                TimelineTapeThumbnailStrip(
+                    tiles: thumbnailTiles,
+                    blockWidth: blockWidth,
+                    tapeHeight: tapeHeight,
+                    emphasized: isCurrentBlock || isSelectedBlock
+                )
+                .equatable()
+                .overlay(alignment: .bottom) {
+                    // Keep the app's color readable under the pictures.
+                    Rectangle()
+                        .fill(color)
+                        .frame(height: 3)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .allowsHitTesting(false)
+            }
 
             // Individual frame segments (clickable) - only render visible frames
             if blockVisible && renderStart <= renderEnd && !isHidingBlock {
@@ -323,6 +362,7 @@ public struct TimelineTapeView: View {
             if !isHidingBlock, blockWidth > iconDisplayThreshold, let bundleID = block.bundleID {
                 appIcon(for: bundleID)
                     .frame(width: appIconSize, height: appIconSize)
+                    .shadow(color: .black.opacity(thumbnailTiles.isEmpty ? 0 : 0.45), radius: 3, y: 1)
                     .allowsHitTesting(false) // Allow clicks to pass through to frame segments
             }
 
@@ -349,8 +389,11 @@ public struct TimelineTapeView: View {
             }
 
             // Selection/current border overlay (on top of frame segments so border is fully visible)
-            RoundedRectangle(cornerRadius: 4)
-                .stroke(isSelectedBlock ? Color.blue : (isCurrentBlock ? Color.white : Color.clear), lineWidth: isSelectedBlock ? 3 : 2)
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .strokeBorder(
+                    isSelectedBlock ? Color.retraceAccent : (isCurrentBlock ? Color.white.opacity(0.92) : Color.clear),
+                    lineWidth: isSelectedBlock ? 2.5 : 1.5
+                )
                 .frame(width: blockWidth, height: tapeHeight)
                 .allowsHitTesting(false)
         }
@@ -368,6 +411,13 @@ public struct TimelineTapeView: View {
         }
         .opacity(isHidingBlock ? 0.12 : 1.0)
         .animation(.easeInOut(duration: 0.16), value: collapseFactor)
+    }
+
+    /// The pixels a filmstrip tile may show for a frame, or nil for hidden or unfinished frames.
+    private func thumbnailRequest(at frameIndex: Int) -> TapeThumbnailRequest? {
+        let frames = viewModel.frames
+        guard frames.indices.contains(frameIndex), !viewModel.isFrameHidden(at: frameIndex) else { return nil }
+        return TapeThumbnailRequest(frame: frames[frameIndex])
     }
 
     // MARK: - Frame Segment View
@@ -1787,7 +1837,7 @@ struct InstantTooltip: ViewModifier {
             .zIndex(isVisible ? 1 : 0)
             .overlay(alignment: alignment) {
                 if isVisible {
-                    Text(text)
+                    Text(L10n(text))
                         .font(TimelineHoverTooltipStyle.font)
                         .foregroundColor(.white)
                         .lineLimit(1)
@@ -2939,6 +2989,20 @@ struct GapHatchPattern: View {
 /// Shared UserDefaults store for accessing settings
 private let timelineSettingsStore = UserDefaults(suiteName: AppPaths.settingsSuiteName) ?? .standard
 
+/// Fill, hairline and shadow shared by the timeline's floating control buttons.
+private enum TimelineControlChrome {
+    static func fill(isActive: Bool, isHovering: Bool) -> Color {
+        if isActive { return Color.white.opacity(0.2) }
+        if isHovering { return Color(white: 0.22).opacity(0.95) }
+        return Color(white: 0.12).opacity(0.88)
+    }
+
+    static func border(showColoredBorders: Bool, theme: MilestoneCelebrationManager.ColorTheme, isHovering: Bool) -> Color {
+        if showColoredBorders { return theme.controlBorderColor }
+        return Color.white.opacity(isHovering ? 0.2 : 0.11)
+    }
+}
+
 /// View modifier that applies theme-based border styling to circular control buttons
 struct ThemeAwareCircleButtonStyle: ViewModifier {
     let isActive: Bool
@@ -2955,12 +3019,18 @@ struct ThemeAwareCircleButtonStyle: ViewModifier {
         content
             .background(
                 Circle()
-                    .fill(isActive ? Color.white.opacity(0.15) : Color(white: 0.15))
-                    .animation(.spring(response: 0.35, dampingFraction: 0.8), value: isActive)
+                    .fill(TimelineControlChrome.fill(isActive: isActive, isHovering: isHovering))
+                    .shadow(color: .black.opacity(0.3), radius: 6, y: 2)
+                    .animation(.easeOut(duration: 0.15), value: isActive)
+                    .animation(.easeOut(duration: 0.12), value: isHovering)
             )
             .overlay(
                 Circle()
-                    .stroke(showColoredBorders ? theme.controlBorderColor : Color.white.opacity(0.15), lineWidth: 1.0)
+                    .strokeBorder(
+                        TimelineControlChrome.border(showColoredBorders: showColoredBorders, theme: theme, isHovering: isHovering),
+                        lineWidth: 1
+                    )
+                    .allowsHitTesting(false)
             )
             .onReceive(NotificationCenter.default.publisher(for: .colorThemeDidChange)) { notification in
                 if let newTheme = notification.object as? MilestoneCelebrationManager.ColorTheme {
@@ -2986,11 +3056,17 @@ struct ThemeAwareCapsuleButtonStyle: ViewModifier {
         content
             .background(
                 Capsule()
-                    .fill(isActive || isHovering ? Color(white: 0.2) : Color(white: 0.15))
+                    .fill(TimelineControlChrome.fill(isActive: isActive, isHovering: isHovering))
+                    .shadow(color: .black.opacity(0.3), radius: 6, y: 2)
+                    .animation(.easeOut(duration: 0.12), value: isHovering)
             )
             .overlay(
                 Capsule()
-                    .stroke(showColoredBorders ? theme.controlBorderColor : Color.white.opacity(0.15), lineWidth: 1.0)
+                    .strokeBorder(
+                        TimelineControlChrome.border(showColoredBorders: showColoredBorders, theme: theme, isHovering: isHovering),
+                        lineWidth: 1
+                    )
+                    .allowsHitTesting(false)
             )
             .onReceive(NotificationCenter.default.publisher(for: .colorThemeDidChange)) { notification in
                 if let newTheme = notification.object as? MilestoneCelebrationManager.ColorTheme {

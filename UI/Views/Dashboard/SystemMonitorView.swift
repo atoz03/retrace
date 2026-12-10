@@ -827,7 +827,7 @@ public struct SystemMonitorView: View {
             Circle()
                 .fill(color)
                 .frame(width: 6, height: 6)
-            Text(text)
+            Text(L10n(text))
                 .font(.retraceCaption2)
                 .foregroundColor(.retraceSecondary)
         }
@@ -866,7 +866,7 @@ public struct SystemMonitorView: View {
 
     private func installScrollMonitorIfNeeded() {
         scrollLatch.installMonitorIfNeeded { event in
-            event.window?.title == "System Monitor"
+            event.window?.title == "System Monitor" || event.window?.title == L10n("System Monitor")
         }
     }
 

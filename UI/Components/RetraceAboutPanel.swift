@@ -3,7 +3,7 @@ import SwiftUI
 
 enum RetraceAboutPanel {
     struct Content {
-        static let defaultWindowSize = NSSize(width: 480, height: 560)
+        static let defaultWindowSize = NSSize(width: 420, height: 470)
         static let defaultDescriptionText =
             "Retrace is an open source, local-first screen memory for macOS. It captures what you see on events, extracts text locally, and makes your screen history searchable without sending it to the cloud."
         static let repositoryURL = URL(string: "https://github.com/atoz03/retrace")!
@@ -33,7 +33,7 @@ enum RetraceAboutPanel {
     @MainActor
     static func makeWindow(appName: String) -> NSWindow {
         let content = makeContent(appName: appName)
-        let hostingController = NSHostingController(rootView: RetraceAboutPanelView(content: content))
+        let hostingController = NSHostingController(rootView: RetraceAboutPanelView(content: content).retraceAppLanguage())
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: content.windowSize),
             styleMask: [.titled, .closable],
@@ -42,7 +42,7 @@ enum RetraceAboutPanel {
         )
 
         window.contentViewController = hostingController
-        window.title = "About \(appName)"
+        window.title = L10nFormat("About %@", appName)
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isMovableByWindowBackground = true
@@ -61,107 +61,80 @@ private struct RetraceAboutPanelView: View {
     let content: RetraceAboutPanel.Content
 
     var body: some View {
-        ZStack {
-            LinearGradient(
-                colors: [
-                    Color(nsColor: .windowBackgroundColor),
-                    Color(nsColor: .underPageBackgroundColor)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea()
+        VStack(spacing: 0) {
+            Spacer(minLength: 36)
 
-            VStack(spacing: 0) {
-                Spacer(minLength: 28)
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 96, height: 96)
+                .shadow(color: .black.opacity(0.25), radius: 10, y: 5)
 
-                VStack(spacing: 18) {
-                    Image(nsImage: NSApp.applicationIconImage)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(width: 104, height: 104)
-                        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                        .shadow(color: .black.opacity(0.22), radius: 14, y: 8)
+            Text(verbatim: content.appName)
+                .font(.system(size: 24, weight: .semibold))
+                .padding(.top, 16)
 
-                    VStack(spacing: 8) {
-                        Text(content.appName)
-                            .font(.system(size: 30, weight: .semibold))
+            Text("Local-first screen memory for macOS")
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .padding(.top, 4)
 
-                        Text("Local-first screen memory for macOS")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(.secondary)
-
-                        Text(content.versionText)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(.secondary)
-
-                        if let branchText = content.branchText {
-                            Text(branchText)
-                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(
-                                    Capsule(style: .continuous)
-                                        .fill(Color.white.opacity(0.08))
-                                )
-                        }
-                    }
-                    .multilineTextAlignment(.center)
+            HStack(spacing: 6) {
+                Text(verbatim: content.versionText)
+                if let branchText = content.branchText {
+                    Text(verbatim: "·")
+                    Text(verbatim: branchText)
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
                 }
-
-                Divider()
-                    .padding(.top, 28)
-
-                VStack(spacing: 22) {
-                    Text(content.descriptionText)
-                        .font(.system(size: 15))
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .lineSpacing(4)
-                        .frame(maxWidth: 390)
-
-                    HStack(spacing: 12) {
-                        aboutLink(
-                            title: L10n("Open Source Repo"),
-                            systemImage: "arrow.up.right.square",
-                            url: content.repositoryURL
-                        )
-                    }
-                    .frame(maxWidth: 390)
-                }
-                .padding(.top, 28)
-
-                Spacer(minLength: 28)
             }
-            .padding(.horizontal, 28)
-            .padding(.bottom, 28)
-        }
-        .frame(width: content.windowSize.width, height: content.windowSize.height)
-    }
-
-    private func aboutLink(title: String, systemImage: String, url: URL) -> some View {
-        Link(destination: url) {
-            HStack(spacing: 8) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 13, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(.primary)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
             .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.white.opacity(0.08))
+                Capsule(style: .continuous)
+                    .fill(Color.primary.opacity(0.06))
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(Color.white.opacity(0.06), lineWidth: 1)
-            )
+            .padding(.top, 12)
+            .textSelection(.enabled)
+
+            Text(LocalizedStringKey(content.descriptionText))
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .lineSpacing(3)
+                .frame(maxWidth: 360)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 24)
+
+            Link(destination: content.repositoryURL) {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.left.forwardslash.chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(L10n("Open Source Repo"))
+                        .font(.system(size: 12, weight: .medium))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(Color.primary.opacity(0.08))
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
+                )
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 22)
+
+            Spacer(minLength: 28)
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 32)
+        .frame(width: content.windowSize.width, height: content.windowSize.height)
+        .background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea())
     }
 }

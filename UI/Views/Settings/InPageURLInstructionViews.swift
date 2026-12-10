@@ -13,7 +13,7 @@ struct InPageURLInstructionsDisclosure<Content: View>: View {
                 }
             }) {
                 HStack(spacing: 10) {
-                    Text(title)
+                    Text(L10n(title))
                         .font(.retraceCaption2Bold)
                         .foregroundColor(.retracePrimary)
 

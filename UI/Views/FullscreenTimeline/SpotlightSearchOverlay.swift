@@ -155,8 +155,9 @@ public struct SpotlightSearchOverlay: View {
 
                     // Only show filter bar and results when expanded
                     if isExpanded {
-                        Divider()
-                            .background(Color.white.opacity(0.1))
+                        Rectangle()
+                            .fill(Color.white.opacity(0.08))
+                            .frame(height: 1)
 
                         // Filter bar placeholder + results
                         VStack(spacing: 0) {
@@ -169,8 +170,9 @@ public struct SpotlightSearchOverlay: View {
                                 // Small gap before divider to maintain visual spacing below filter bar
                                 Color.clear.frame(height: SpotlightSearchLayoutMetrics.filterBarResultsGap)
 
-                                Divider()
-                                    .background(Color.white.opacity(0.1))
+                                Rectangle()
+                                    .fill(Color.white.opacity(0.08))
+                                    .frame(height: 1)
 
                                 resultsArea
                                     .contentShape(Rectangle())
@@ -185,8 +187,15 @@ public struct SpotlightSearchOverlay: View {
                 .timelineGlassSurface(.panel, cornerRadius: 12)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 12)
-                        .stroke(Color.white.opacity(isExpanded ? 0 : 0.15), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(
+                            isSpotlightSearchGlowActive && !isExpanded
+                                ? Color.retraceAccent.opacity(0.65)
+                                : Color.white.opacity(isExpanded ? 0.08 : 0.14),
+                            lineWidth: 1
+                        )
+                        .allowsHitTesting(false)
+                        .animation(.easeOut(duration: 0.18), value: isSpotlightSearchGlowActive)
                 )
                 .overlay(alignment: .top) {
                     recentEntriesPopover
@@ -480,11 +489,11 @@ public struct SpotlightSearchOverlay: View {
                 )
                 .overlay(alignment: .topTrailing) {
                     if viewModel.activeFilterCount > 0 {
-                        Text("\(viewModel.activeFilterCount)")
+                        Text(verbatim: "\(viewModel.activeFilterCount)")
                             .font(.system(size: 8, weight: .bold))
                             .foregroundColor(.white)
                             .frame(width: 14, height: 14)
-                            .background(Color.red)
+                            .background(Color.retraceAccent)
                             .clipShape(Circle())
                             .offset(x: 4, y: -4)
                     }
@@ -512,31 +521,12 @@ public struct SpotlightSearchOverlay: View {
         }
         .padding(.horizontal, SpotlightSearchLayoutMetrics.searchBarHorizontalPadding)
         .padding(.vertical, SpotlightSearchLayoutMetrics.searchBarVerticalPadding)
-        .overlay(
-            UnevenRoundedRectangle(
-                topLeadingRadius: 12,
-                bottomLeadingRadius: isExpanded ? 0 : 12,
-                bottomTrailingRadius: isExpanded ? 0 : 12,
-                topTrailingRadius: 12
-            )
-                .stroke(
-                    Color.white.opacity(isExpanded ? 0 : (isSpotlightSearchGlowActive ? 0.60 : 0.28)),
-                    lineWidth: isExpanded ? 0 : (isSpotlightSearchGlowActive ? 1.8 : 1.0)
-                )
-        )
         .shadow(
-            color: Color.white.opacity(isExpanded ? 0 : (isSpotlightSearchGlowActive ? 0.28 : 0.10)),
-            radius: isSpotlightSearchGlowActive ? 14 : 7,
+            color: Color.black.opacity(isExpanded ? 0 : 0.28),
+            radius: 18,
             x: 0,
-            y: 0
+            y: 6
         )
-        .shadow(
-            color: Color.black.opacity(isSpotlightSearchGlowActive ? 0.32 : 0.14),
-            radius: isSpotlightSearchGlowActive ? 22 : 10,
-            x: 0,
-            y: 0
-        )
-        .animation(.easeOut(duration: 0.18), value: isSpotlightSearchGlowActive)
     }
 
     static func shouldSelectHighlightedRecentEntry(
@@ -850,7 +840,7 @@ public struct SpotlightSearchOverlay: View {
         }
         if elapsedSeconds < 3600 {
             let minutes = elapsedSeconds / 60
-            return "\(minutes) min ago"
+            return L10nFormat("%lld min ago", minutes)
         }
         if elapsedSeconds < 86_400 {
             let hours = elapsedSeconds / 3600
@@ -910,7 +900,7 @@ public struct SpotlightSearchOverlay: View {
                 let tint: Color = filters.windowNameFilterMode == .exclude ? .orange.opacity(0.9) : RetraceMenuStyle.textColorMuted
                 let icon = filters.windowNameFilterMode == .exclude ? "minus.circle.fill" : "rectangle.and.text.magnifyingglass"
                 ForEach(Array(filters.windowNameTerms.prefix(3)), id: \.self) { term in
-                    recentEntryMetadataToken(icon: icon, text: "Title: \(term)", tint: tint)
+                    recentEntryMetadataToken(icon: icon, text: L10nFormat("Title: %@", term), tint: tint)
                 }
                 if filters.windowNameTerms.count > 3 {
                     recentEntryMetadataToken(icon: "ellipsis.circle", text: "+\(filters.windowNameTerms.count - 3)", tint: tint)
@@ -1305,7 +1295,7 @@ public struct SpotlightSearchOverlay: View {
 
     private func noResultsActionButton(title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title)
+            Text(L10n(title))
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundColor(.white.opacity(0.92))
                 .padding(.horizontal, 10)
@@ -1987,30 +1977,33 @@ private struct GalleryResultCard: View {
                         Image(nsImage: icon)
                             .resizable()
                             .aspectRatio(contentMode: .fit)
-                            .frame(width: 30, height: 30)
+                            .frame(width: 24, height: 24)
                     } else {
                         Circle()
                             .fill(Color.segmentColor(for: result.appBundleID ?? ""))
-                            .frame(width: 30, height: 30)
+                            .frame(width: 20, height: 20)
+                            .frame(width: 24, height: 24)
                     }
 
                     // Title and timestamp
                     VStack(alignment: .leading, spacing: 2) {
                         // Title with source badge
                         HStack(spacing: 6) {
-                            Text(displayTitle)
+                            Text(verbatim: displayTitle)
                                 .font(.retraceCaption2Medium)
                                 .foregroundColor(.white)
                                 .lineLimit(1)
 
-                            // Source badge
-                            Text(result.source == .native ? "Retrace" : "Rewind")
-                                .font(.retraceTinyBold)
-                                .foregroundColor(result.source == .native ? RetraceMenuStyle.actionBlue : .purple)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 2)
-                                .background(result.source == .native ? RetraceMenuStyle.actionBlue.opacity(0.2) : Color.purple.opacity(0.2))
-                                .cornerRadius(3)
+                            // Source badge, only for imported history
+                            if result.source != .native {
+                                Text(verbatim: "Rewind")
+                                    .font(.retraceTinyBold)
+                                    .foregroundColor(.purple)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(Color.purple.opacity(0.18))
+                                    .cornerRadius(4)
+                            }
 
                             // Found by semantic search: the query's words weren't on screen
                             if result.isSemanticOnly {
@@ -2025,46 +2018,36 @@ private struct GalleryResultCard: View {
                             }
                         }
 
-                        // Timestamp and relevance
-                        HStack(spacing: 6) {
-                            Text(formatTimestamp(result.timestamp))
-                                .font(.retraceTiny)
-                                .foregroundColor(.white.opacity(0.5))
-
-                            Text("•")
-                                .font(.retraceTiny)
-                                .foregroundColor(.white.opacity(0.3))
-
-                            Text(String(format: "relevance: %.0f%%", result.relevanceScore * 100))
-                                .font(.retraceMonoSmall)
-                                .foregroundColor(.yellow.opacity(0.7))
-                        }
+                        // Timestamp (relevance is in the card's tooltip)
+                        Text(verbatim: formatTimestamp(result.timestamp))
+                            .font(.retraceTiny)
+                            .foregroundColor(.white.opacity(0.5))
                     }
 
                     Spacer()
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
-                .background(Color.black.opacity(0.3))
+                .background(Color.black.opacity(0.25))
             }
             .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(Color.white.opacity(0.05))
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.white.opacity(0.04))
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.white.opacity(isHovered ? 0.24 : 0.08), lineWidth: 1)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(isHovered ? Color.white.opacity(0.3) : Color.white.opacity(0.1), lineWidth: isHovered ? 2 : 1)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(Color.retraceAccent, lineWidth: 2)
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.retraceAccent, lineWidth: 2)
                     .opacity(isKeyboardSelected ? 1 : 0)
             )
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            .shadow(color: .black.opacity(isHovered ? 0.4 : 0.2), radius: isHovered ? 8 : 4, x: 0, y: 2)
+            .shadow(color: .black.opacity(isHovered ? 0.35 : 0.18), radius: isHovered ? 10 : 4, x: 0, y: isHovered ? 4 : 2)
         }
         .buttonStyle(.plain)
-        .scaleEffect(isHovered ? 1.02 : 1.0)
+        .help(L10nFormat("Relevance: %.0f%%", result.relevanceScore * 100))
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.15)) {
                 isHovered = hovering
@@ -2091,9 +2074,18 @@ private struct GalleryResultCard: View {
         .frame(width: thumbnailSize.width, height: thumbnailSize.height)
     }
 
+    private static var timestampFormatter: (locale: Locale, formatter: DateFormatter)?
+
+    /// Date and time in the interface language ("Dec 10, 2026, 14:30" / "2026年12月10日 14:30").
     private func formatTimestamp(_ date: Date) -> String {
+        let locale = L10nBundle.formattingLocale
+        if let cached = Self.timestampFormatter, cached.locale == locale {
+            return cached.formatter.string(from: date)
+        }
         let formatter = DateFormatter()
-        formatter.dateFormat = "MMM d, yyyy HH:mm"
+        formatter.locale = locale
+        formatter.setLocalizedDateFormatFromTemplate("yMMMdHHmm")
+        Self.timestampFormatter = (locale, formatter)
         return formatter.string(from: date)
     }
 }

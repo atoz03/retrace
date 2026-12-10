@@ -41,7 +41,7 @@ public struct PauseReminderView: View {
             // Main content
             VStack(spacing: 16) {
                 // Status text
-                Text(title)
+                Text(L10n(title))
                     .font(.retraceCalloutMedium)
                     .foregroundColor(.white)
 

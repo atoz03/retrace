@@ -13,20 +13,57 @@ import UniformTypeIdentifiers
 
 extension SettingsView {
     var generalSettings: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            updatesCard
-            keyboardShortcutsCard
-            startupCard
+        VStack(alignment: .leading, spacing: 24) {
+            languageCard
             appearanceCard
+            startupCard
+            keyboardShortcutsCard
+            updatesCard
         }
     }
 
     // MARK: - General Cards (extracted for search)
 
     @ViewBuilder
+    var languageCard: some View {
+        ModernSettingsCard(title: "Language", icon: "globe") {
+            SettingsControlRow(title: "Interface Language") {
+                Picker("", selection: Binding(
+                    get: { appLanguageModel.selection },
+                    set: { applyAppLanguage($0) }
+                )) {
+                    ForEach(AppLanguage.allCases) { language in
+                        Text(verbatim: language.pickerTitle).tag(language)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .fixedSize()
+            }
+
+            if appLanguageModel.needsRestart {
+                SettingsRowDivider()
+                HStack(spacing: 10) {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(.retraceAccent)
+                    Text("Restart Retrace to update the menu bar and window titles.")
+                        .font(.retraceCaption)
+                        .foregroundColor(.retraceSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    ModernButton(title: "Restart Now", icon: nil, style: .primary) {
+                        restartForLanguageChange()
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
     var keyboardShortcutsCard: some View {
         ModernSettingsCard(title: "Keyboard Shortcuts (Global)", icon: "command") {
-            VStack(spacing: 12) {
+            VStack(spacing: 10) {
                 settingsShortcutRecorderRow(
                     label: "Open Timeline",
                     kind: .timeline,
@@ -35,8 +72,7 @@ extension SettingsView {
                     otherShortcuts: [dashboardShortcut, recordingShortcut, systemMonitorShortcut, commentShortcut]
                 )
 
-                Divider()
-                    .background(Color.retraceBorder)
+                SettingsRowDivider()
 
                 settingsShortcutRecorderRow(
                     label: "Open Dashboard",
@@ -46,8 +82,7 @@ extension SettingsView {
                     otherShortcuts: [timelineShortcut, recordingShortcut, systemMonitorShortcut, commentShortcut]
                 )
 
-                Divider()
-                    .background(Color.retraceBorder)
+                SettingsRowDivider()
 
                 settingsShortcutRecorderRow(
                     label: "Toggle Recording",
@@ -57,8 +92,7 @@ extension SettingsView {
                     otherShortcuts: [timelineShortcut, dashboardShortcut, systemMonitorShortcut, commentShortcut]
                 )
 
-                Divider()
-                    .background(Color.retraceBorder)
+                SettingsRowDivider()
 
                 settingsShortcutRecorderRow(
                     label: "System Monitor",
@@ -68,8 +102,7 @@ extension SettingsView {
                     otherShortcuts: [timelineShortcut, dashboardShortcut, recordingShortcut, commentShortcut]
                 )
 
-                Divider()
-                    .background(Color.retraceBorder)
+                SettingsRowDivider()
 
                 settingsShortcutRecorderRow(
                     label: "Quick Comment",
@@ -80,15 +113,16 @@ extension SettingsView {
                 )
 
                 if let error = shortcutError {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 5) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.retraceTiny)
                             .foregroundColor(.retraceWarning)
-                        Text(error)
+                        Text(LocalizedStringKey(error))
                             .font(.retraceCaption2)
                             .foregroundColor(.retraceWarning)
                     }
-                    .padding(.top, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 2)
                 }
             }
         }
@@ -113,55 +147,36 @@ extension SettingsView {
     @ViewBuilder
     var updatesCard: some View {
         ModernSettingsCard(title: "Updates", icon: "arrow.down.circle") {
-            // Current version display
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Current Version")
-                        .font(.retraceCaption2)
-                        .foregroundColor(.retraceSecondary)
+            HStack(alignment: .center, spacing: 16) {
+                VStack(alignment: .leading, spacing: 3) {
                     Group {
                         if let url = BuildInfo.commitURL {
-                            Text(BuildInfo.fullVersion)
+                            Text(verbatim: BuildInfo.fullVersion)
                                 .onTapGesture { NSWorkspace.shared.open(url) }
                                 .onHover { hovering in
                                     if hovering { NSCursor.pointingHand.push() } else { NSCursor.pop() }
                                 }
                         } else {
-                            Text(BuildInfo.fullVersion)
+                            Text(verbatim: BuildInfo.fullVersion)
                         }
                     }
                     .font(.retraceCalloutMedium)
                     .foregroundColor(.retracePrimary)
-                    if BuildInfo.isDevBuild && BuildInfo.buildDate != "unknown" {
-                        Text("Built \(BuildInfo.buildDate)")
-                            .font(.retraceCaption2)
-                            .foregroundColor(.retraceSecondary.opacity(0.7))
+
+                    Group {
+                        if let lastCheck = UpdaterManager.shared.lastUpdateCheckDate {
+                            Text("Last checked: \(lastCheck.formatted(date: .abbreviated, time: .shortened))")
+                        } else if BuildInfo.isDevBuild && BuildInfo.buildDate != "unknown" {
+                            Text("Built \(BuildInfo.buildDate)")
+                        } else {
+                            Text("Current Version")
+                        }
                     }
-                }
-                Spacer()
-            }
-
-            Divider()
-                .padding(.vertical, 4)
-
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Check for Updates")
-                        .font(.retraceCalloutMedium)
-                        .foregroundColor(.retracePrimary)
-
-                    if let lastCheck = UpdaterManager.shared.lastUpdateCheckDate {
-                        Text("Last checked: \(lastCheck.formatted(date: .abbreviated, time: .shortened))")
-                            .font(.retraceCaption2)
-                            .foregroundColor(.retraceSecondary)
-                    } else {
-                        Text("Automatically checks for updates")
-                            .font(.retraceCaption2)
-                            .foregroundColor(.retraceSecondary)
-                    }
+                    .font(.retraceCaption2)
+                    .foregroundColor(.retraceSecondary)
                 }
 
-                Spacer()
+                Spacer(minLength: 12)
 
                 ModernButton(
                     title: UpdaterManager.shared.isCheckingForUpdates ? "Checking..." : "Check Now",
@@ -173,15 +188,17 @@ extension SettingsView {
                 .disabled(UpdaterManager.shared.isCheckingForUpdates || !UpdaterManager.shared.canCheckForUpdates)
             }
 
+            SettingsRowDivider()
+
             ModernToggleRow(
                 title: "Automatically Check for Updates",
-                subtitle: "Check for new updates in the background",
+                subtitle: "",
                 isOn: $updaterManager.automaticUpdateChecksEnabled
             )
 
             ModernToggleRow(
                 title: "Automatically Download and Install Updates",
-                subtitle: "Download and install updates in the background",
+                subtitle: "",
                 isOn: $updaterManager.automaticallyDownloadsUpdatesEnabled
             )
         }
@@ -192,25 +209,29 @@ extension SettingsView {
         ModernSettingsCard(title: "Startup", icon: "power") {
             ModernToggleRow(
                 title: "Launch at Login",
-                subtitle: "Start Retrace automatically when you log in",
+                subtitle: "",
                 isOn: $launchAtLogin
             )
             .onChange(of: launchAtLogin) { newValue in
                 setLaunchAtLogin(enabled: newValue)
             }
 
+            SettingsRowDivider()
+
             ModernToggleRow(
                 title: "Show Dock Icon",
-                subtitle: "Show Retrace in the Dock and app switcher",
+                subtitle: "",
                 isOn: $showDockIcon
             )
             .onChange(of: showDockIcon) { newValue in
                 setDockIconVisibility(visible: newValue)
             }
 
+            SettingsRowDivider()
+
             ModernToggleRow(
                 title: "Show Menu Bar Icon",
-                subtitle: "Quick access from your menu bar",
+                subtitle: "",
                 isOn: $showMenuBarIcon
             )
             .onChange(of: showMenuBarIcon) { newValue in
@@ -222,82 +243,31 @@ extension SettingsView {
     @ViewBuilder
     var appearanceCard: some View {
         ModernSettingsCard(title: "Appearance", icon: "paintbrush") {
-            VStack(alignment: .leading, spacing: 24) {
-                // Font Style Section
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Font Style")
-                                .font(.retraceCalloutMedium)
-                                .foregroundColor(.retracePrimary)
-
-                            Text("Choose your preferred font style")
-                                .font(.retraceCaption2)
-                                .foregroundColor(.retraceSecondary)
+            // Font
+            VStack(alignment: .leading, spacing: 10) {
+                SettingsControlRow(title: "Font") {
+                    HStack(spacing: 6) {
+                        settingsResetButton(isVisible: fontStyle != SettingsDefaults.fontStyle) {
+                            applyFontStyle(SettingsDefaults.fontStyle)
                         }
-
-                        Spacer()
-
-                        // Reset to default button
-                        if fontStyle != SettingsDefaults.fontStyle {
-                            Button(action: {
-                                fontStyle = SettingsDefaults.fontStyle
-                                RetraceFont.currentStyle = SettingsDefaults.fontStyle
-                            }) {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "arrow.counterclockwise")
-                                        .font(.system(size: 10))
-                                    Text("Reset to Default")
-                                        .font(.retraceCaption2)
-                                }
-                                .foregroundColor(.white.opacity(0.7))
-                            }
-                            .buttonStyle(.plain)
-                        }
+                        FontStylePicker(selection: Binding(
+                            get: { fontStyle },
+                            set: { applyFontStyle($0) }
+                        ))
                     }
-
-                    FontStylePicker(selection: $fontStyle)
-                        .onChange(of: fontStyle) { newStyle in
-                            RetraceFont.currentStyle = newStyle
-                        }
                 }
+                FontStylePreview(style: fontStyle)
+            }
 
-                Divider()
-                    .background(Color.retraceBorder)
+            SettingsRowDivider()
 
-                // Tier Theme Section
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Accent Color")
-                                .font(.retraceCalloutMedium)
-                                .foregroundColor(.retracePrimary)
-
-                            Text("Choose your preferred color theme")
-                                .font(.retraceCaption2)
-                                .foregroundColor(.retraceSecondary)
-                        }
-
-                        Spacer()
-
-                        // Reset to default button
-                        if colorThemePreference != SettingsDefaults.colorTheme {
-                            Button(action: {
-                                colorThemePreference = SettingsDefaults.colorTheme
-                                MilestoneCelebrationManager.setColorThemePreference(.blue)
-                            }) {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "arrow.counterclockwise")
-                                        .font(.system(size: 10))
-                                    Text("Reset to Default")
-                                        .font(.retraceCaption2)
-                                }
-                                .foregroundColor(.white.opacity(0.7))
-                            }
-                            .buttonStyle(.plain)
-                        }
+            // Accent color
+            SettingsControlRow(title: "Accent Color") {
+                HStack(spacing: 10) {
+                    settingsResetButton(isVisible: colorThemePreference != SettingsDefaults.colorTheme) {
+                        colorThemePreference = SettingsDefaults.colorTheme
+                        MilestoneCelebrationManager.setColorThemePreference(.blue)
                     }
-
                     ColorThemePicker(
                         selection: Binding(
                             get: {
@@ -310,236 +280,158 @@ extension SettingsView {
                         )
                     )
                 }
+            }
 
-                ModernToggleRow(
-                    title: "Timeline colored button borders",
-                    subtitle: "Show accent-colored borders on timeline control buttons",
-                    isOn: $timelineColoredBorders
-                )
+            SettingsRowDivider()
 
-                Divider()
-                    .background(Color.retraceBorder)
+            ModernToggleRow(
+                title: "Timeline colored button borders",
+                subtitle: "",
+                isOn: $timelineColoredBorders
+            )
 
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack {
-                        Text("Dashboard app usage layout")
-                            .font(.retraceCalloutMedium)
-                            .foregroundColor(.retracePrimary)
-                        Spacer()
-                        Text(LocalizedStringKey(dashboardAppUsageViewModeSelection.displayName))
-                            .font(.retraceCalloutBold)
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(Color.retraceAccent.opacity(0.3))
-                            .cornerRadius(8)
+            SettingsRowDivider()
+
+            // Dashboard app usage layout
+            SettingsControlRow(title: "Dashboard app usage layout") {
+                HStack(spacing: 6) {
+                    settingsResetButton(isVisible: dashboardAppUsageViewMode != SettingsDefaults.dashboardAppUsageViewMode) {
+                        dashboardAppUsageViewMode = SettingsDefaults.dashboardAppUsageViewMode
+                        DashboardViewModel.recordDeveloperSettingToggle(
+                            coordinator: coordinatorWrapper.coordinator,
+                            source: "settings.appearance",
+                            settingKey: "dashboardAppUsageViewMode",
+                            isEnabled: false
+                        )
                     }
-
                     ModernSegmentedPicker(
                         selection: dashboardAppUsageViewModeBinding,
                         options: DashboardAppUsageViewModeSetting.allCases
                     ) { option in
                         Text(LocalizedStringKey(option.shortLabel))
                     }
-
-                    HStack {
-                        Text("Choose how App Usage appears in Dashboard.")
-                            .font(.retraceCaption2)
-                            .foregroundColor(.retraceSecondary.opacity(0.7))
-
-                        Spacer()
-
-                        if dashboardAppUsageViewMode != SettingsDefaults.dashboardAppUsageViewMode {
-                            Button(action: {
-                                dashboardAppUsageViewMode = SettingsDefaults.dashboardAppUsageViewMode
-                                DashboardViewModel.recordDeveloperSettingToggle(
-                                    coordinator: coordinatorWrapper.coordinator,
-                                    source: "settings.appearance",
-                                    settingKey: "dashboardAppUsageViewMode",
-                                    isEnabled: false
-                                )
-                            }) {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "arrow.counterclockwise")
-                                        .font(.system(size: 10))
-                                    Text("Reset to Default")
-                                        .font(.retraceCaption2)
-                                }
-                                .foregroundColor(.white.opacity(0.7))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
+                    .frame(width: 168)
                 }
+            }
 
-                Divider()
-                    .background(Color.retraceBorder)
+            SettingsRowDivider()
 
-                // Scrubbing Animation Section
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack {
-                        Text("Scrubbing animation")
-                            .font(.retraceCalloutMedium)
-                            .foregroundColor(.retracePrimary)
-                        Spacer()
-                        Text(scrubbingAnimationDisplayText)
-                            .font(.retraceCalloutBold)
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(Color.retraceAccent.opacity(0.3))
-                            .cornerRadius(8)
-                    }
-
-                    ModernSlider(value: $scrubbingAnimationDuration, range: 0...0.20, step: 0.01)
-                        .onChange(of: scrubbingAnimationDuration) { _ in
+            // Scrubbing animation
+            VStack(alignment: .leading, spacing: 8) {
+                SettingsControlRow(title: "Scrubbing animation", caption: scrubbingAnimationDescriptionText) {
+                    HStack(spacing: 6) {
+                        settingsResetButton(isVisible: scrubbingAnimationDuration != SettingsDefaults.scrubbingAnimationDuration) {
+                            scrubbingAnimationDuration = SettingsDefaults.scrubbingAnimationDuration
                             showScrubbingAnimationUpdateFeedback()
                         }
-
-                    HStack {
-                        Text(scrubbingAnimationDescriptionText)
-                            .font(.retraceCaption2)
-                            .foregroundColor(.retraceSecondary.opacity(0.7))
-
-                        Spacer()
-
-                        if scrubbingAnimationDuration != SettingsDefaults.scrubbingAnimationDuration {
-                            Button(action: {
-                                scrubbingAnimationDuration = SettingsDefaults.scrubbingAnimationDuration
-                                showScrubbingAnimationUpdateFeedback()
-                            }) {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "arrow.counterclockwise")
-                                        .font(.system(size: 10))
-                                    Text("Reset to Default")
-                                        .font(.retraceCaption2)
-                                }
-                                .foregroundColor(.white.opacity(0.7))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-
-                }
-
-                Divider()
-                    .background(Color.retraceBorder)
-
-                // Scroll Sensitivity Section
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack {
-                        Text("Scroll sensitivity")
-                            .font(.retraceCalloutMedium)
-                            .foregroundColor(.retracePrimary)
-                        Spacer()
-                        Text(scrollSensitivityDisplayText)
-                            .font(.retraceCalloutBold)
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(Color.retraceAccent.opacity(0.3))
-                            .cornerRadius(8)
-                    }
-
-                    ModernSlider(value: $scrollSensitivity, range: 0.1...1.0, step: 0.05)
-
-                    HStack {
-                        Text(scrollSensitivityDescriptionText)
-                            .font(.retraceCaption2)
-                            .foregroundColor(.retraceSecondary.opacity(0.7))
-
-                        Spacer()
-
-                        if scrollSensitivity != SettingsDefaults.scrollSensitivity {
-                            Button(action: {
-                                scrollSensitivity = SettingsDefaults.scrollSensitivity
-                            }) {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "arrow.counterclockwise")
-                                        .font(.system(size: 10))
-                                    Text("Reset to Default")
-                                        .font(.retraceCaption2)
-                                }
-                                .foregroundColor(.white.opacity(0.7))
-                            }
-                            .buttonStyle(.plain)
-                        }
+                        settingsValueText(scrubbingAnimationDisplayText)
                     }
                 }
-
-                Divider()
-                    .background(Color.retraceBorder)
-
-                // Scroll Orientation Section
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack {
-                        Text("Timeline scroll orientation")
-                            .font(.retraceCalloutMedium)
-                            .foregroundColor(.retracePrimary)
-                        Spacer()
-                        Text(LocalizedStringKey(timelineScrollOrientation.displayName))
-                            .font(.retraceCalloutBold)
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(Color.retraceAccent.opacity(0.3))
-                            .cornerRadius(8)
+                ModernSlider(value: $scrubbingAnimationDuration, range: 0...0.20, step: 0.01)
+                    .onChange(of: scrubbingAnimationDuration) { _ in
+                        showScrubbingAnimationUpdateFeedback()
                     }
+            }
 
+            SettingsRowDivider()
+
+            // Scroll sensitivity
+            VStack(alignment: .leading, spacing: 8) {
+                SettingsControlRow(title: "Scroll sensitivity", caption: scrollSensitivityDescriptionText) {
+                    HStack(spacing: 6) {
+                        settingsResetButton(isVisible: scrollSensitivity != SettingsDefaults.scrollSensitivity) {
+                            scrollSensitivity = SettingsDefaults.scrollSensitivity
+                        }
+                        settingsValueText(scrollSensitivityDisplayText)
+                    }
+                }
+                ModernSlider(value: $scrollSensitivity, range: 0.1...1.0, step: 0.05)
+            }
+
+            SettingsRowDivider()
+
+            // Scroll orientation
+            SettingsControlRow(
+                title: "Timeline scroll orientation",
+                caption: L10n(timelineScrollOrientation.description)
+            ) {
+                HStack(spacing: 6) {
+                    settingsResetButton(isVisible: timelineScrollOrientation != SettingsDefaults.timelineScrollOrientation) {
+                        timelineScrollOrientation = SettingsDefaults.timelineScrollOrientation
+                    }
                     ModernSegmentedPicker(
                         selection: $timelineScrollOrientation,
                         options: TimelineScrollOrientation.allCases
                     ) { option in
-                        Text(option.shortLabel)
+                        Text(LocalizedStringKey(option.shortLabel))
                     }
-
-                    HStack {
-                        Text(LocalizedStringKey(timelineScrollOrientation.description))
-                            .font(.retraceCaption2)
-                            .foregroundColor(.retraceSecondary.opacity(0.7))
-
-                        Spacer()
-
-                        if timelineScrollOrientation != SettingsDefaults.timelineScrollOrientation {
-                            Button(action: {
-                                timelineScrollOrientation = SettingsDefaults.timelineScrollOrientation
-                            }) {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "arrow.counterclockwise")
-                                        .font(.system(size: 10))
-                                    Text("Reset to Default")
-                                        .font(.retraceCaption2)
-                                }
-                                .foregroundColor(.white.opacity(0.7))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
+                    .frame(width: 168)
                 }
-                .id(Self.timelineScrollOrientationAnchorID)
-                .padding(12)
-                .background(
-                    RoundedRectangle(cornerRadius: 12)
-                        .fill(
-                            shellViewModel.isTimelineScrollOrientationHighlighted
-                                ? Color.retraceAccent.opacity(0.15)
-                                : Color.clear
-                        )
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12)
-                        .stroke(
-                            Color.retraceAccent.opacity(shellViewModel.isTimelineScrollOrientationHighlighted ? 0.94 : 0),
-                            lineWidth: shellViewModel.isTimelineScrollOrientationHighlighted ? 2.8 : 0
-                        )
-                        .shadow(
-                            color: Color.retraceAccent.opacity(shellViewModel.isTimelineScrollOrientationHighlighted ? 0.55 : 0),
-                            radius: 12
-                        )
-                )
-                .animation(.easeInOut(duration: 0.2), value: shellViewModel.isTimelineScrollOrientationHighlighted)
             }
+            .id(Self.timelineScrollOrientationAnchorID)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Color.retraceAccent.opacity(shellViewModel.isTimelineScrollOrientationHighlighted ? 0.12 : 0))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(
+                                Color.retraceAccent.opacity(shellViewModel.isTimelineScrollOrientationHighlighted ? 0.8 : 0),
+                                lineWidth: 1.5
+                            )
+                    )
+                    .padding(-8)
+            )
+            .animation(.easeInOut(duration: 0.2), value: shellViewModel.isTimelineScrollOrientationHighlighted)
         }
+    }
+
+    // MARK: - Appearance helpers
+
+    func applyFontStyle(_ style: RetraceFontStyle) {
+        guard style != fontStyle else { return }
+        fontStyle = style
+        RetraceFont.currentStyle = style
+        recordSettingsValueChanged("retraceFontStyle", value: style.rawValue, source: "settings.general")
+    }
+
+    func applyAppLanguage(_ language: AppLanguage) {
+        guard language != appLanguageModel.selection else { return }
+        appLanguageModel.select(language)
+        recordSettingsValueChanged(AppLanguage.preferenceKey, value: language.rawValue, source: "settings.general")
+    }
+
+    /// Relaunch so AppKit rebuilds menus and window chrome in the new language; recording resumes if it was on.
+    func restartForLanguageChange() {
+        if coordinatorWrapper.isRunning {
+            restartAndResumeRecording()
+        } else {
+            restartApp()
+        }
+    }
+
+    /// Small "reset to default" icon shown beside a control only while its value differs from the default.
+    @ViewBuilder
+    func settingsResetButton(isVisible: Bool, action: @escaping () -> Void) -> some View {
+        if isVisible {
+            Button(action: action) {
+                Image(systemName: "arrow.counterclockwise")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(.retraceSecondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(L10n("Reset to Default"))
+            .accessibilityLabel(L10n("Reset to Default"))
+        }
+    }
+
+    /// Current value of a slider, right-aligned in its row.
+    func settingsValueText(_ text: String) -> some View {
+        Text(verbatim: text)
+            .font(.retraceCaptionMedium.monospacedDigit())
+            .foregroundColor(.retraceSecondary)
+            .frame(minWidth: 44, alignment: .trailing)
     }
 
     // MARK: - Shortcut Recorder Row
@@ -555,102 +447,15 @@ extension SettingsView {
         let isUsingDefaultShortcut = Self.usesDefaultShortcut(shortcut.wrappedValue, for: kind)
         let canClearShortcut = Self.canClearShortcut(shortcut.wrappedValue)
 
-        return HStack {
+        return HStack(spacing: 10) {
             Text(LocalizedStringKey(label))
-                .font(.retraceCaptionMedium)
+                .font(.retraceCalloutMedium)
                 .foregroundColor(.retracePrimary)
 
-            Spacer()
-
-            // Shortcut display/recorder button
-            Button(action: {
-                // Cancel any other recording first
-                isRecordingTimelineShortcut = false
-                isRecordingDashboardShortcut = false
-                isRecordingRecordingShortcut = false
-                isRecordingSystemMonitorShortcut = false
-                isRecordingCommentShortcut = false
-                shortcutError = nil
-                recordingTimeoutTask?.cancel()
-
-                // Then start this one
-                isRecording.wrappedValue = true
-
-                // Start 10 second timeout
-                recordingTimeoutTask = Task {
-                    try? await Task.sleep(for: .nanoseconds(Int64(10_000_000_000)), clock: .continuous)
-                    if !Task.isCancelled {
-                        await MainActor.run {
-                            isRecording.wrappedValue = false
-                        }
-                    }
-                }
-            }) {
-                Group {
-                    if isRecording.wrappedValue {
-                        Text("Press keys...")
-                            .font(.retraceCaption2)
-                            .foregroundColor(.white)
-                            .frame(minWidth: 100, minHeight: 24)
-                    } else if shortcut.wrappedValue.isEmpty {
-                        Text("None")
-                            .font(.retraceCaption2)
-                            .foregroundColor(.white.opacity(0.5))
-                            .frame(minWidth: 60, minHeight: 24)
-                    } else {
-                        HStack(spacing: 4) {
-                            ForEach(shortcut.wrappedValue.modifierSymbols, id: \.self) { symbol in
-                                Text(symbol)
-                                    .font(.retraceCaptionMedium)
-                                    .foregroundColor(.white.opacity(0.9))
-                                    .frame(width: 22, height: 22)
-                                    .background(Color.white.opacity(0.1))
-                                    .cornerRadius(4)
-                            }
-
-                            if !shortcut.wrappedValue.modifierSymbols.isEmpty {
-                                Text("+")
-                                    .font(.retraceCaption2)
-                                    .foregroundColor(.white.opacity(0.7))
-                            }
-
-                            Text(shortcut.wrappedValue.key)
-                                .font(.retraceCaption2Bold)
-                                .foregroundColor(.white)
-                                .frame(minWidth: 28, minHeight: 22)
-                                .padding(.horizontal, 6)
-                                .background(Color.white.opacity(0.1))
-                                .cornerRadius(4)
-                        }
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(isRecording.wrappedValue ? Color.white.opacity(0.1) : Color.white.opacity(0.05))
-                .cornerRadius(6)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(isRecording.wrappedValue ? Color.white : Color.white.opacity(0.2), lineWidth: isRecording.wrappedValue ? 1.5 : 1)
-                )
-            }
-            .buttonStyle(.plain)
-            .background(
-                SettingsShortcutCaptureField(
-                    isRecording: isRecording,
-                    capturedShortcut: shortcut,
-                    otherShortcuts: otherShortcuts,
-                    onDuplicateAttempt: {
-                        shortcutError = "This shortcut is already in use"
-                    },
-                    onShortcutCaptured: {
-                        persistShortcutChange(kind)
-                    }
-                )
-                .frame(width: 0, height: 0)
-            )
+            Spacer(minLength: 12)
 
             if !isRecording.wrappedValue {
-                HStack(spacing: 6) {
+                HStack(spacing: 2) {
                     shortcutControlButton(
                         systemName: "arrow.counterclockwise",
                         isEnabled: !isUsingDefaultShortcut,
@@ -670,7 +475,94 @@ extension SettingsView {
                     }
                 }
             }
+
+            // Shortcut display/recorder button
+            Button(action: {
+                // Cancel any other recording first
+                isRecordingTimelineShortcut = false
+                isRecordingDashboardShortcut = false
+                isRecordingRecordingShortcut = false
+                isRecordingSystemMonitorShortcut = false
+                isRecordingCommentShortcut = false
+                shortcutError = nil
+                recordingTimeoutTask?.cancel()
+
+                // Then start this one
+                isRecording.wrappedValue = true
+
+                // Start 10 second timeout
+                recordingTimeoutTask = Task {
+                    try? await Task.sleep(for: .seconds(10), clock: .continuous)
+                    if !Task.isCancelled {
+                        await MainActor.run {
+                            isRecording.wrappedValue = false
+                        }
+                    }
+                }
+            }) {
+                Group {
+                    if isRecording.wrappedValue {
+                        Text("Press keys...")
+                            .font(.retraceCaptionMedium)
+                            .foregroundColor(.retraceAccent)
+                    } else if shortcut.wrappedValue.isEmpty {
+                        Text("None")
+                            .font(.retraceCaptionMedium)
+                            .foregroundColor(.retraceSecondary)
+                    } else {
+                        HStack(spacing: 3) {
+                            ForEach(shortcut.wrappedValue.modifierSymbols, id: \.self) { symbol in
+                                shortcutKeycap(symbol)
+                            }
+                            shortcutKeycap(shortcut.wrappedValue.key)
+                        }
+                    }
+                }
+                .frame(minWidth: 96, minHeight: 24)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(isRecording.wrappedValue ? Color.retraceAccent.opacity(0.12) : Color.retraceControlFill)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(
+                            isRecording.wrappedValue ? Color.retraceAccent.opacity(0.85) : Color.retraceHairline,
+                            lineWidth: 1
+                        )
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .background(
+                SettingsShortcutCaptureField(
+                    isRecording: isRecording,
+                    capturedShortcut: shortcut,
+                    otherShortcuts: otherShortcuts,
+                    onDuplicateAttempt: {
+                        shortcutError = "This shortcut is already in use"
+                    },
+                    onShortcutCaptured: {
+                        persistShortcutChange(kind)
+                    }
+                )
+                .frame(width: 0, height: 0)
+            )
         }
+    }
+
+    /// One key of a shortcut, drawn as a flat keycap.
+    func shortcutKeycap(_ symbol: String) -> some View {
+        Text(verbatim: symbol)
+            .font(.system(size: 11, weight: .semibold, design: .rounded))
+            .foregroundColor(.retracePrimary)
+            .frame(minWidth: 20, minHeight: 20)
+            .padding(.horizontal, symbol.count > 1 ? 5 : 0)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(Color.white.opacity(0.10))
+            )
     }
 
     @ViewBuilder
@@ -683,10 +575,9 @@ extension SettingsView {
         Button(action: action) {
             Image(systemName: systemName)
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundColor(.white.opacity(isEnabled ? 0.5 : 0.22))
-                .frame(width: 18, height: 18)
-                .background(Color.white.opacity(isEnabled ? 0.1 : 0.04))
-                .cornerRadius(4)
+                .foregroundColor(.retraceSecondary.opacity(isEnabled ? 1 : 0.35))
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!isEnabled)

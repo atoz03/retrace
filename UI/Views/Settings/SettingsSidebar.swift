@@ -14,102 +14,96 @@ import UniformTypeIdentifiers
 extension SettingsView {
     var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Header with separate back button
-            HStack(spacing: 12) {
-                // Back button - distinct and easy to click
+            // Header: back to Dashboard, then the window's title
+            HStack(spacing: 8) {
                 Button(action: {
                     NotificationCenter.default.post(name: .openDashboard, object: nil)
                 }) {
                     Image(systemName: "chevron.left")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(.retraceSecondary)
-                        .frame(width: 28, height: 28)
-                        .background(Color.white.opacity(0.06))
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .frame(width: 24, height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Color.retraceControlFill)
+                        )
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .contentShape(Rectangle())
                 .keyboardShortcut("[", modifiers: .command)
+                .help("Dashboard")
 
                 Text("Settings")
-                    .font(.retraceTitle3)
+                    .font(RetraceFont.font(size: 15, weight: .semibold))
                     .foregroundColor(.retracePrimary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 20)
-            .padding(.vertical, 24)
+            .padding(.horizontal, 14)
+            .padding(.top, 40)
+            .padding(.bottom, 14)
 
-            // Search button
+            // Search field (opens the settings search overlay)
             Button(action: {
                 openSettingsSearch(source: "sidebar_button")
             }) {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
-                        .font(.system(size: 12))
-                        .foregroundColor(.retraceSecondary)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(.retraceTertiary)
 
                     Text("Search")
-                        .font(.retraceCaptionMedium)
-                        .foregroundColor(.retraceSecondary)
+                        .font(.retraceCaption)
+                        .foregroundColor(.retraceTertiary)
                         .lineLimit(1)
 
-                    Spacer()
+                    Spacer(minLength: 4)
 
-                    HStack(spacing: 2) {
-                        Text("\u{2318}")
-                            .font(.system(size: 10, weight: .medium))
-                        Text("K")
-                            .font(.system(size: 10, weight: .medium))
-                    }
-                    .foregroundColor(.retraceSecondary.opacity(0.5))
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                    .background(Color.white.opacity(0.06))
-                    .cornerRadius(4)
+                    Text(verbatim: "⌘K")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundColor(.retraceTertiary)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(Color.white.opacity(0.04))
-                .cornerRadius(8)
+                .padding(.horizontal, 8)
+                .frame(height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color.retraceControlFill)
+                )
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(.horizontal, 12)
-            .padding(.bottom, 8)
+            .padding(.horizontal, 10)
+            .padding(.bottom, 10)
 
             // Navigation items
-            VStack(spacing: 4) {
+            VStack(spacing: 1) {
                 ForEach(SettingsTab.allCases) { tab in
                     sidebarButton(tab: tab)
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 10)
 
             Spacer()
 
             // Version info
-            VStack(spacing: 2) {
-                Text("Retrace")
-                    .font(.retraceCaption2Medium)
-                    .foregroundColor(.retraceSecondary)
-
+            VStack(alignment: .leading, spacing: 2) {
                 Group {
                     if let url = BuildInfo.commitURL {
-                        Text(BuildInfo.displayVersion)
+                        Text(verbatim: "Retrace \(BuildInfo.displayVersion)")
                             .onTapGesture { NSWorkspace.shared.open(url) }
                             .onHover { hovering in
                                 if hovering { NSCursor.pointingHand.push() } else { NSCursor.pop() }
                             }
                     } else {
-                        Text(BuildInfo.displayVersion)
+                        Text(verbatim: "Retrace \(BuildInfo.displayVersion)")
                     }
                 }
-                .font(.retraceCaption2Medium)
-                .foregroundColor(.retraceSecondary.opacity(0.6))
+                .font(.retraceCaption2)
+                .foregroundColor(.retraceTertiary)
 
                 if let branch = BuildInfo.displayBranch {
-                    Text(branch)
+                    Text(verbatim: branch)
                         .font(.system(size: 9))
-                        .foregroundColor(.retraceSecondary.opacity(0.4))
+                        .foregroundColor(.retraceTertiary)
                 }
 
                 #if DEBUG
@@ -118,10 +112,11 @@ extension SettingsView {
                     .foregroundColor(.orange.opacity(0.7))
                 #endif
             }
-            .frame(maxWidth: .infinity)
-            .padding(.bottom, 20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 18)
+            .padding(.bottom, 16)
         }
-        .background(Color.white.opacity(0.02))
+        .background(Color.black.opacity(0.18))
     }
 
     func sidebarButton(tab: SettingsTab) -> some View {
@@ -129,40 +124,34 @@ extension SettingsView {
         let isHovered = shellViewModel.hoveredTab == tab
 
         return Button(action: { shellViewModel.selectedTab = tab }) {
-            HStack(spacing: 12) {
-                // Icon with gradient for selected
-                ZStack {
-                    if isSelected {
-                        Circle()
-                            .fill(tab.gradient.opacity(0.2))
-                            .frame(width: 32, height: 32)
-                    }
-
-                    Image(systemName: tab.icon)
-                        .font(.retraceCalloutMedium)
-                        .foregroundStyle(isSelected ? tab.gradient : LinearGradient(colors: [.retraceSecondary], startPoint: .top, endPoint: .bottom))
-                }
-                .frame(width: 32, height: 32)
+            HStack(spacing: 9) {
+                Image(systemName: tab.tileIcon)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(width: 22, height: 22)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(tab.tileColor)
+                    )
 
                 Text(LocalizedStringKey(tab.rawValue))
-                    .font(isSelected ? .retraceCalloutBold : .retraceCalloutMedium)
-                    .foregroundColor(isSelected ? .retracePrimary : .retraceSecondary)
+                    .font(.retraceCalloutMedium)
+                    .foregroundColor(isSelected ? .retracePrimary : .retracePrimary.opacity(0.82))
+                    .lineLimit(1)
 
-                Spacer()
+                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 5)
             .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(isSelected ? Color.white.opacity(0.08) : (isHovered ? Color.white.opacity(0.04) : Color.clear))
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(isSelected ? Color.white.opacity(0.11) : (isHovered ? Color.white.opacity(0.05) : Color.clear))
             )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .scaleEffect(isHovered ? 1.02 : 1.0)
         .onHover { hovering in
-            withAnimation(.easeInOut(duration: 0.15)) {
-                shellViewModel.hoveredTab = hovering ? tab : nil
-            }
+            shellViewModel.hoveredTab = hovering ? tab : (shellViewModel.hoveredTab == tab ? nil : shellViewModel.hoveredTab)
         }
     }
 
@@ -177,7 +166,7 @@ extension SettingsView {
                     contentHeader
 
                     // Settings content
-                    VStack(alignment: .leading, spacing: 24) {
+                    VStack(alignment: .leading, spacing: 22) {
                         switch shellViewModel.selectedTab {
                         case .general:
                             generalSettings
@@ -195,7 +184,9 @@ extension SettingsView {
                             advancedSettings
                         }
                     }
-                    .padding(.horizontal, 32)
+                    .padding(.horizontal, 28)
+                    .frame(maxWidth: 760, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.bottom, shellViewModel.selectedTab == .capture ? 108 : 32)
                 }
             }
@@ -339,80 +330,49 @@ extension SettingsView {
     }
 
     var contentHeader: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 14) {
-                ZStack {
-                    Circle()
-                        .fill(shellViewModel.selectedTab.gradient.opacity(0.15))
-                        .frame(width: 44, height: 44)
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(LocalizedStringKey(shellViewModel.selectedTab.rawValue))
+                    .font(.retraceTitle2)
+                    .foregroundColor(.retracePrimary)
 
-                    Image(systemName: shellViewModel.selectedTab.icon)
-                        .font(.retraceHeadline)
-                        .foregroundStyle(shellViewModel.selectedTab.gradient)
+                Text(LocalizedStringKey(shellViewModel.selectedTab.description))
+                    .font(.retraceCaption)
+                    .foregroundColor(.retraceSecondary)
+            }
+
+            Spacer()
+
+            // System Monitor button (only for Power tab)
+            if shellViewModel.selectedTab == .power {
+                ModernButton(title: "System Monitor", icon: "waveform.path.ecg", style: .secondary) {
+                    NotificationCenter.default.post(name: .openSystemMonitor, object: nil)
                 }
+            }
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(LocalizedStringKey(shellViewModel.selectedTab.rawValue))
-                        .font(.retraceMediumNumber)
-                        .foregroundColor(.retracePrimary)
-
-                    Text(LocalizedStringKey(shellViewModel.selectedTab.description))
-                        .font(.retraceCaptionMedium)
-                        .foregroundColor(.retraceSecondary)
+            // Reset section button (only for sections with resettable settings)
+            if shellViewModel.selectedTab.resetAction(for: self) != nil {
+                ModernButton(title: "Reset to Defaults", icon: "arrow.counterclockwise", style: .secondary) {
+                    shellViewModel.showingSectionResetConfirmation = true
                 }
-
-                Spacer()
-
-                // System Monitor button (only for Power tab)
-                if shellViewModel.selectedTab == .power {
-                    Button(action: {
-                        NotificationCenter.default.post(name: .openSystemMonitor, object: nil)
-                    }) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "waveform.path.ecg")
-                                .font(.system(size: 12))
-                            Text("System Monitor")
-                                .font(.retraceCaption2)
-                        }
-                        .foregroundColor(.white.opacity(0.7))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Color.white.opacity(0.08))
-                        .cornerRadius(8)
+                .alert(
+                    L10nFormat("Reset %@ Settings?", L10n(shellViewModel.selectedTab.rawValue)),
+                    isPresented: $shellViewModel.showingSectionResetConfirmation
+                ) {
+                    Button("Cancel", role: .cancel) {}
+                    Button("Reset", role: .destructive) {
+                        shellViewModel.selectedTab.resetAction(for: self)?()
                     }
-                    .buttonStyle(.plain)
-                }
-
-                // Reset section button (only for sections with resettable settings)
-                if shellViewModel.selectedTab.resetAction(for: self) != nil {
-                    Button(action: { shellViewModel.showingSectionResetConfirmation = true }) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "arrow.counterclockwise")
-                                .font(.system(size: 12))
-                            Text("Reset to Defaults")
-                                .font(.retraceCaption2)
-                        }
-                        .foregroundColor(.white.opacity(0.7))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Color.white.opacity(0.08))
-                        .cornerRadius(8)
-                    }
-                    .buttonStyle(.plain)
-                    .alert("Reset \(shellViewModel.selectedTab.rawValue) Settings?", isPresented: $shellViewModel.showingSectionResetConfirmation) {
-                        Button("Cancel", role: .cancel) {}
-                        Button("Reset", role: .destructive) {
-                            shellViewModel.selectedTab.resetAction(for: self)?()
-                        }
-                    } message: {
-                        Text("This will reset all \(shellViewModel.selectedTab.rawValue.lowercased()) settings to their defaults.")
-                    }
+                } message: {
+                    Text(L10nFormat("This will reset all %@ settings to their defaults.", L10n(shellViewModel.selectedTab.rawValue)))
                 }
             }
         }
-        .padding(.horizontal, 32)
-        .padding(.top, 32)
-        .padding(.bottom, 28)
+        .padding(.horizontal, 28)
+        .padding(.top, 40)
+        .padding(.bottom, 22)
+        .frame(maxWidth: 760, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .center)
     }
 
     // MARK: - General Settings

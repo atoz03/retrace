@@ -29,6 +29,7 @@ UI/
 │   │   ├── CommentComposerChrome.swift  # Shared header/button/chip/editor chrome for timeline and quick-comment composers
 │   │   ├── CommentContextPreviewCard.swift # Shared context-preview card used by timeline and quick-comment composers
 │   │   ├── StandaloneCommentComposerWindowController.swift # Floating quick-comment window controller
+│   │   ├── TimelineTapeThumbnailStrip.swift # Filmstrip thumbnails on tape blocks: off-main decode, bounded cache, no hit testing
 │   │   └── StandaloneQuickCommentView.swift # Dedicated standalone quick-comment UI
 │   ├── Dashboard/
 │   │   ├── DashboardView.swift          # Main dashboard
@@ -102,6 +103,7 @@ UI/
 ├── LaunchAgents/
 │   └── io.retrace.app.crash-recovery.plist # SMAppService launch-agent plist for crash recovery
 ├── Components/
+│   ├── AppLanguage.swift # Interface language (Follow System, 简体中文, English): L10n bundle, SwiftUI locale, restart notice
 │   ├── CapturedURLPolicy.swift # HTTP(S)-only captured-link dispatch validation
 │   ├── MasterKeyRedactionFlowCoordinator.swift # Shared missing-master-key prompt/recovery coordinator
 │   ├── BoundingBoxOverlay.swift         # Text region highlighting
@@ -876,3 +878,20 @@ CLI installation displays Command Conflict for unrelated command entries and dis
 - Advanced: `AgentAccessSettingsCard.swift` (`aiAgentsCard`): "Allow AI agents" behind a confirmation alert (it also turns on `enableRetraceCLI`), then the copyable `claude mcp add` command for the bundled CLI; `agent_access_action` metrics.
 - Search: lean builds (`SemanticSearchSettingsModel.isAvailableInBuild == false`) show `SmartSearchPluginCard.swift` instead of the Smarter Search switches: not bundled, about 577 MB saved, the plugin folder, and whether a plugin there is signed by this app's team (checked off the main thread). "Show in Finder" opens the nearest existing folder and creates nothing; it records `plugin_folder_opened`.
 - The floating storage estimate uses `SettingsView.captureStorageEstimateRange` (see the root AGENTS.md); `UI/Tests/CaptureIntervalSettingsTests.swift` covers it. Settings search entries for the new cards live in `SettingsShellViewModel` and `SettingsSearchOverlay`.
+
+### Interface language and localization
+
+- `AppLanguage.swift` stores `AppLanguage.preferenceKey` in the `AppPaths.settingsSuiteName` suite. `AppLanguageModel.shared.select(_:)` points `L10nBundle` at the chosen `.lproj` and publishes the SwiftUI locale. Window roots apply `.retraceAppLanguage()`, so `Text(LocalizedStringKey)` follows the choice. AppKit menus and window titles are built once, so Settings > General > Language offers a restart. A change records `settings_value_changed`.
+- `Text(String)` is never localized. Wrap UI labels that arrive as `String` in `L10n(_:)` where they are displayed. Leave data unwrapped: app names, window titles, tag names and comment text. Build counted or interpolated text with `L10nFormat` and explicit keys (`%lld` for Int, `%@` for String, `%%` for a literal percent). SwiftUI literals with `\(Int)` produce `%lld` keys.
+- Functions whose English output tests assert (`captureIntervalDisplayText(for:)`, `captureStorageEstimateText`) stay English. Their `localized…` counterparts feed the views.
+- `UI/Resources/zh-Hans.lproj/Localizable.strings` uses 录制/记录 for capture, never 抓屏. Check it with `plutil -lint`.
+
+### Timeline tape thumbnails
+
+- `TimelineTapeThumbnailStrip` draws filmstrip tiles inside tape blocks wide enough for them. It only covers blocks in the visible window plus a quarter buffer.
+- Requests need OCR status 2 and a finalized video or a still. An actor gate allows two decodes at a time, preferring the newest waiter.
+- Videos decode through async `AVAssetImageGenerator` with cancellation; stills through ImageIO thumbnails on a utility queue. Paths resolve through `MP4SymlinkResolver`.
+- `TapeThumbnailStore` is an NSCache of 360 images or 24 MB, cleared on redaction or frame deletion.
+- Tiles wait 160 ms before loading and use `.allowsHitTesting(false)`, so taps, drags, context menus and scroll monitors still reach the tape.
+- `TimelineWindowController.handleScrollEvent` maps a phaseless mouse wheel's vertical delta to the timeline axis only for local events. Trackpads, Magic Mouse momentum and global monitors keep their raw axis.
+

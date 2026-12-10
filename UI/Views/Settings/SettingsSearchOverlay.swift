@@ -15,6 +15,7 @@ extension SettingsView {
     @ViewBuilder
     func cardView(for entry: SettingsSearchEntry) -> some View {
         switch entry.id {
+        case "general.language": languageCard
         case "general.shortcuts": keyboardShortcutsCard
         case "general.updates": updatesCard
         case "general.startup": startupCard

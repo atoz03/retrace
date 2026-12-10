@@ -112,7 +112,7 @@ struct DashboardUsageConfirmationView: View {
                     .frame(width: 48, height: 48)
                     .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("\(request.action.title) segments?").font(.retraceHeadline)
+                    Text(L10n("\(request.action.title) segments?")).font(.retraceHeadline)
                     Text(request.target.name).font(.retraceBody).foregroundColor(.retraceSecondary)
                         .lineLimit(2).textSelection(.enabled)
                 }
@@ -171,7 +171,7 @@ struct DashboardUsageConfirmationView: View {
                     } label: {
                         HStack(spacing: 6) {
                             if isApplying { ProgressView().controlSize(.small) }
-                            Text(isApplying ? "Working…" : "\(request.action.title) segments")
+                            Text(L10n(isApplying ? "Working…" : "\(request.action.title) segments"))
                         }
                     }
                     .buttonStyle(.borderedProminent)

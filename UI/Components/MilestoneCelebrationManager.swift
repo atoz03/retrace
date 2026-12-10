@@ -34,28 +34,21 @@ public class MilestoneCelebrationManager: ObservableObject {
             }
         }
 
-        /// Glow color for subtle effects on UI elements
+        /// Glow color for subtle effects on UI elements (matches `Color.retraceAccent`)
         public var glowColor: Color {
             switch self {
             case .blue:
-                return Color(red: 59/255, green: 130/255, blue: 246/255)
+                return Color(red: 10/255, green: 132/255, blue: 255/255)
             case .gold:
-                return Color(red: 255/255, green: 215/255, blue: 0/255)
+                return Color(red: 240/255, green: 185/255, blue: 60/255)
             case .purple:
-                return Color(red: 180/255, green: 130/255, blue: 255/255)
+                return Color(red: 167/255, green: 139/255, blue: 250/255)
             }
         }
 
         /// Border color for timeline control buttons (subtle accent)
         public var controlBorderColor: Color {
-            switch self {
-            case .blue:
-                return Color(red: 59/255, green: 130/255, blue: 246/255).opacity(0.35)
-            case .gold:
-                return Color(red: 255/255, green: 215/255, blue: 0/255).opacity(0.4)
-            case .purple:
-                return Color(red: 180/255, green: 130/255, blue: 255/255).opacity(0.5)
-            }
+            glowColor.opacity(0.45)
         }
     }
 

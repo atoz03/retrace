@@ -673,7 +673,7 @@ private struct FilterChip: View {
                 Image(systemName: icon)
                     .font(.system(size: 11))
 
-                Text(label)
+                Text(L10n(label))
                     .font(.system(size: 11, weight: .medium))
                     .lineLimit(1)
 
@@ -928,7 +928,7 @@ private struct TagsFilterChip: View {
                 Image(systemName: isActive ? "tag.fill" : "tag")
                     .font(.system(size: 11))
 
-                Text(label)
+                Text(L10n(label))
                     .font(.system(size: 11, weight: .medium))
                     .lineLimit(1)
                     .strikethrough(isExcludeMode, color: .orange)
@@ -998,7 +998,7 @@ private struct VisibilityFilterChip: View {
                 Image(systemName: icon)
                     .font(.system(size: 11))
 
-                Text(label)
+                Text(L10n(label))
                     .font(.system(size: 11, weight: .medium))
                     .lineLimit(1)
 
@@ -1067,7 +1067,7 @@ private struct CommentFilterChip: View {
                 Image(systemName: icon)
                     .font(.system(size: 11))
 
-                Text(label)
+                Text(L10n(label))
                     .font(.system(size: 11, weight: .medium))
                     .lineLimit(1)
 
@@ -1181,7 +1181,7 @@ private struct SearchOrderPopover: View {
 
                     FilterRow(
                         systemIcon: option.icon,
-                        title: option.title,
+                        title: L10n(option.title),
                         subtitle: option.subtitle,
                         isSelected: selection == option,
                         isKeyboardHighlighted: highlightedIndex == index

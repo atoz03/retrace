@@ -640,7 +640,7 @@ public struct SimpleTimelineView: View {
                                     .foregroundColor(toastAccentColor)
                             }
                             if let message = viewModel.toastMessage {
-                                Text(message)
+                                Text(L10n(message))
                                     .font(.system(size: 17, weight: .semibold))
                                     .foregroundColor(.white)
                             }
@@ -1873,7 +1873,7 @@ public struct SimpleTimelineView: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 22, weight: .semibold))
                 .foregroundColor(accentColor)
-            Text(message)
+            Text(L10n(message))
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundColor(.white)
                 .multilineTextAlignment(.center)
@@ -2105,7 +2105,7 @@ private struct TimelineHUDToastBanner: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            Text(message)
+            Text(L10n(message))
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundColor(.white.opacity(0.95))
         }
@@ -4736,7 +4736,7 @@ struct ZoomActionMenuRow: View {
                     .foregroundColor(isHovering ? RetraceMenuStyle.textColor : RetraceMenuStyle.textColorMuted)
                     .frame(width: RetraceMenuStyle.iconFrameWidth)
 
-                Text(title)
+                Text(L10n(title))
                     .font(RetraceMenuStyle.font)
                     .foregroundColor(isHovering ? RetraceMenuStyle.textColor : RetraceMenuStyle.textColorMuted)
 
@@ -7262,7 +7262,7 @@ struct FrameTextScanButton: View {
                 } else {
                     Image(systemName: symbol).frame(width: 16, height: 16)
                 }
-                Text(title)
+                Text(L10n(title))
             }
             .font(.system(size: 12, weight: .medium))
             .padding(.horizontal, 10)
@@ -9384,7 +9384,7 @@ struct CommentSubmenu: View {
 
     private var allCommentsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(hasActiveCommentSearch ? "Search Results (\(viewModel.commentSearchResults.count))" : allCommentsCountLabel)
+            Text(hasActiveCommentSearch ? L10nFormat("Search Results (%lld)", viewModel.commentSearchResults.count) : allCommentsCountLabel)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundColor(.retraceSecondary)
 
@@ -11556,16 +11556,16 @@ struct FilterPanel: View {
     /// Label for apps filter chip (uses pending criteria)
     private var appsLabel: String {
         guard let selected = viewModel.pendingFilterCriteria.selectedApps, !selected.isEmpty else {
-            return "All Apps"
+            return L10n("All Apps")
         }
         let isExclude = viewModel.pendingFilterCriteria.appFilterMode == .exclude
-        let prefix = isExclude ? "Exclude: " : ""
+        let prefix = isExclude ? L10n("Exclude: ") : ""
 
         if selected.count == 1, let bundleID = selected.first,
            let app = viewModel.availableAppsForFilter.first(where: { $0.bundleID == bundleID }) {
             return prefix + app.name
         }
-        return prefix + "\(selected.count) Apps"
+        return prefix + L10nFormat("%lld Apps", selected.count)
     }
 
     /// Whether apps filter is in exclude mode
@@ -11578,24 +11578,24 @@ struct FilterPanel: View {
     /// Label for tags filter chip (uses pending criteria)
     private var tagsLabel: String {
         guard let selected = viewModel.pendingFilterCriteria.selectedTags, !selected.isEmpty else {
-            return "All Tags"
+            return L10n("All Tags")
         }
         if selected.count == 1, let tagId = selected.first,
            let tag = viewModel.availableTags.first(where: { $0.id.value == tagId }) {
             return tag.name
         }
-        return "\(selected.count) Tags"
+        return L10nFormat("%lld Tags", selected.count)
     }
 
     /// Label for hidden filter dropdown
     private var hiddenFilterLabel: String {
         switch viewModel.pendingFilterCriteria.hiddenFilter {
         case .hide:
-            return "Visible Only"
+            return L10n("Visible Only")
         case .onlyHidden:
-            return "Hidden Only"
+            return L10n("Hidden Only")
         case .showAll:
-            return "All Segments"
+            return L10n("All Segments")
         }
     }
 
@@ -11603,11 +11603,11 @@ struct FilterPanel: View {
     private var commentFilterLabel: String {
         switch viewModel.pendingFilterCriteria.commentFilter {
         case .allFrames:
-            return "All Frames"
+            return L10n("All Frames")
         case .commentsOnly:
-            return "Comments Only"
+            return L10n("Comments Only")
         case .noComments:
-            return "No Comments"
+            return L10n("No Comments")
         }
     }
 
@@ -11615,7 +11615,7 @@ struct FilterPanel: View {
     private var dateRangeLabel: String {
         let ranges = viewModel.pendingFilterCriteria.effectiveDateRanges
         if ranges.count > 1 {
-            return "\(ranges.count) date ranges"
+            return L10nFormat("%lld date ranges", ranges.count)
         }
 
         let startDate = ranges.first?.start ?? viewModel.pendingFilterCriteria.startDate
@@ -11626,11 +11626,11 @@ struct FilterPanel: View {
         if let start = startDate, let end = endDate {
             return "\(formatter.string(from: start)) - \(formatter.string(from: end))"
         } else if let start = startDate {
-            return "From \(formatter.string(from: start))"
+            return L10nFormat("From %@", formatter.string(from: start))
         } else if let end = endDate {
-            return "Until \(formatter.string(from: end))"
+            return L10nFormat("Until %@", formatter.string(from: end))
         }
-        return "Any Time"
+        return L10n("Any Time")
     }
 
     /// Auto-apply mode starts after at least one filter is applied.
@@ -12983,7 +12983,7 @@ struct CompactFilterDropdown: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(label)
+            Text(L10n(label))
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundColor(.white.opacity(0.4))
                 .tracking(0.5)
@@ -13067,7 +13067,7 @@ struct CompactAppsFilterDropdown: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(label)
+            Text(L10n(label))
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundColor(.white.opacity(0.4))
                 .tracking(0.5)
@@ -13198,7 +13198,7 @@ struct FilterToggleChipCompact: View {
             HStack(spacing: 7) {
                 Image(systemName: icon)
                     .font(.system(size: 11))
-                Text(label)
+                Text(L10n(label))
                     .font(.system(size: 12, weight: .medium))
             }
             .foregroundColor(isSelected ? .white : .white.opacity(0.5))
@@ -13515,7 +13515,7 @@ struct FilterToggleChip: View {
                 Image(systemName: icon)
                     .font(.system(size: 12))
 
-                Text(label)
+                Text(L10n(label))
                     .font(.system(size: 13, weight: isSelected ? .bold : .medium))
             }
             .foregroundColor(isSelected ? .white : .white.opacity(0.6))
@@ -13556,7 +13556,7 @@ struct FilterDropdownButton: View {
                         .font(.system(size: 13))
                         .foregroundColor(isActive ? .white : .white.opacity(0.5))
 
-                    Text(label)
+                    Text(L10n(label))
                         .font(.system(size: 13, weight: .medium))
                         .foregroundColor(isActive ? .white : .white.opacity(0.7))
                 }

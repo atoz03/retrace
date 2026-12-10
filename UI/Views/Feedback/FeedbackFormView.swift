@@ -815,7 +815,7 @@ public struct FeedbackFormView: View {
                             .foregroundColor(.retraceSecondary.opacity(0.72))
 
                         if viewModel.excludedDiagnosticSectionCount > 0 {
-                            Text("\(viewModel.excludedDiagnosticSectionCount) section\(viewModel.excludedDiagnosticSectionCount == 1 ? "" : "s") currently excluded")
+                            Text(L10nFormat(viewModel.excludedDiagnosticSectionCount == 1 ? "%lld section currently excluded" : "%lld sections currently excluded", viewModel.excludedDiagnosticSectionCount))
                                 .font(.retraceCaption2)
                                 .foregroundColor(.retraceSecondary.opacity(0.58))
                         }
@@ -870,7 +870,7 @@ public struct FeedbackFormView: View {
         HStack(spacing: 4) {
             Image(systemName: icon)
                 .font(.system(size: 9))
-            Text(text)
+            Text(L10n(text))
                 .font(.system(size: 10, weight: .medium))
         }
         .foregroundColor(.retraceSecondary)
@@ -1099,7 +1099,7 @@ public struct FeedbackFormView: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.retraceCallout)
                 .foregroundColor(.retraceDanger)
-            Text(message)
+            Text(L10n(message))
                 .font(.retraceCaptionMedium)
                 .foregroundColor(.retraceDanger)
             Spacer()

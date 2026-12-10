@@ -183,7 +183,7 @@ public struct DashboardView: View {
         if hasRecordedActivity {
             return AppUsageEmptyStateCopy(
                 title: "No app usage found",
-                message: "Nothing was recorded for \(rangeLabel). Use the arrows or date picker above to try another range.",
+                message: L10nFormat("Nothing was recorded for %@. Use the arrows or date picker above to try another range.", rangeLabel),
                 symbolName: "tray"
             )
         }
@@ -576,16 +576,7 @@ public struct DashboardView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 32)
                 .padding(.top, 28)
-                .padding(.bottom, 16)
-
-            RecentCapturesStripView(
-                coordinator: coordinatorWrapper.coordinator,
-                isRecording: coordinatorWrapper.isRunning
-            )
-            .frame(maxWidth: dashboardMaxWidth)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 32)
-            .padding(.bottom, 20)
+                .padding(.bottom, 32)
 
             // Two-column layout: metrics on left, app usage on right
             // This section expands to fill remaining height
@@ -982,7 +973,7 @@ public struct DashboardView: View {
                 Image(systemName: icon)
                     .font(.retraceCalloutMedium)
                 if let label = label {
-                    Text(label)
+                    Text(L10n(label))
                         .font(.retraceCaptionMedium)
                 }
             }
@@ -1207,7 +1198,7 @@ public struct DashboardView: View {
                         .transition(.opacity)
                 }
 
-                Text(recordingIndicatorLabel)
+                Text(LocalizedStringKey(recordingIndicatorLabel))
                     .font(.retraceCaptionMedium)
                     .foregroundColor(.retraceSecondary)
                     .contentTransition(.interpolate)
@@ -1312,7 +1303,7 @@ public struct DashboardView: View {
         var body: some View {
             Button(action: action) {
                 HStack(spacing: 0) {
-                    Text(title)
+                    Text(LocalizedStringKey(title))
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundColor(isHovering ? .white : .white.opacity(0.78))
                     Spacer(minLength: 0)
@@ -1363,12 +1354,12 @@ public struct DashboardView: View {
     private var statsCards: [StatCardData] {
         let selectedRangeLabel = viewModel.appUsageRangeLabel
         let isDefaultLastSevenDays = viewModel.isDefaultAppUsageRangeSelected
-        let activitySubtitle = isDefaultLastSevenDays ? "Last 7 days" : selectedRangeLabel
-        let daysRecordedTitle = isDefaultLastSevenDays ? "Total Days Recorded" : "Days Selected"
+        let activitySubtitle = isDefaultLastSevenDays ? L10n("Last 7 days") : selectedRangeLabel
+        let daysRecordedTitle = L10n(isDefaultLastSevenDays ? "Total Days Recorded" : "Days Selected")
         let daysRecordedSubtitle = formatRecordedHoursSubtitle(
             isDefaultLastSevenDays ? viewModel.totalCapturedDuration : viewModel.totalWeeklyTime
         )
-        let storageTitle = isDefaultLastSevenDays ? "Total Storage Used" : "Storage Used"
+        let storageTitle = L10n(isDefaultLastSevenDays ? "Total Storage Used" : "Storage Used")
         let storageValue = formatStorageSize(isDefaultLastSevenDays ? viewModel.totalStorageBytes : viewModel.weeklyStorageBytes)
         let storageSubtitle = isDefaultLastSevenDays ? formatStoragePerMonth() : selectedRangeLabel
         let totalDaysValue = isDefaultLastSevenDays ? viewModel.daysRecorded : viewModel.appUsageRangeDaySpan
@@ -1377,12 +1368,12 @@ public struct DashboardView: View {
             StatCardData(
                 icon: "calendar",
                 title: daysRecordedTitle,
-                value: "\(totalDaysValue) days",
+                value: L10nFormat("%lld days", totalDaysValue),
                 subtitle: daysRecordedSubtitle
             ),
             StatCardData(
                 icon: "clock.fill",
-                title: "Screen Time",
+                title: L10n("Screen Time"),
                 value: formatScreenTimeFromDaily(viewModel.dailyScreenTimeData),
                 subtitle: activitySubtitle,
                 graphData: viewModel.dailyScreenTimeData.isEmpty ? nil : viewModel.dailyScreenTimeData,
@@ -1402,7 +1393,7 @@ public struct DashboardView: View {
             ),
             StatCardData(
                 icon: "timelapse",
-                title: "Timeline Opens",
+                title: L10n("Timeline Opens"),
                 value: "\(viewModel.timelineOpensThisWeek)",
                 subtitle: activitySubtitle,
                 graphData: viewModel.dailyTimelineOpensData.isEmpty ? nil : viewModel.dailyTimelineOpensData,
@@ -1410,7 +1401,7 @@ public struct DashboardView: View {
             ),
             StatCardData(
                 icon: "magnifyingglass",
-                title: "Searches",
+                title: L10n("Searches"),
                 value: "\(viewModel.searchesThisWeek)",
                 subtitle: activitySubtitle,
                 graphData: viewModel.dailySearchesData.isEmpty ? nil : viewModel.dailySearchesData,
@@ -1418,7 +1409,7 @@ public struct DashboardView: View {
             ),
             StatCardData(
                 icon: "doc.on.doc",
-                title: "Text Copies",
+                title: L10n("Text Copies"),
                 value: "\(viewModel.textCopiesThisWeek)",
                 subtitle: activitySubtitle,
                 graphData: viewModel.dailyTextCopiesData.isEmpty ? nil : viewModel.dailyTextCopiesData,
@@ -1438,38 +1429,31 @@ public struct DashboardView: View {
         valueFormatter: ((Int64) -> String)?,
         layoutSize: LayoutSize = .normal
     ) -> some View {
-        // Use a consistent muted color for all icons
-        let iconColor = Color.retraceSecondary
-
-        return VStack(spacing: 0) {
-            HStack(spacing: layoutSize.iconSpacing) {
-                // Icon
-                ZStack {
-                    Circle()
-                        .fill(iconColor.opacity(0.10))
-                        .frame(width: layoutSize.iconCircleSize, height: layoutSize.iconCircleSize)
-
+        return VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: layoutSize.textSpacing + 2) {
+                HStack(spacing: 6) {
                     Image(systemName: icon)
-                        .font(layoutSize.iconFont)
-                        .foregroundColor(iconColor)
-                }
-
-                VStack(alignment: .leading, spacing: layoutSize.textSpacing) {
-                    Text(title)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.retraceSecondary)
+                        .frame(width: 14)
+                    Text(verbatim: title)
                         .font(layoutSize.titleFont)
                         .foregroundColor(.retraceSecondary)
-
-                    Text(value)
-                        .font(layoutSize.valueFont)
-                        .foregroundColor(.retracePrimary)
-
-                    Text(subtitle)
-                        .font(layoutSize.subtitleFont)
-                        .foregroundColor(.retraceSecondary.opacity(0.7))
+                        .lineLimit(1)
                 }
 
-                Spacer()
+                Text(verbatim: value)
+                    .font(layoutSize.valueFont.monospacedDigit())
+                    .foregroundColor(.retracePrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+
+                Text(verbatim: subtitle)
+                    .font(layoutSize.subtitleFont)
+                    .foregroundColor(.retraceTertiary)
+                    .lineLimit(1)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(layoutSize.cardPadding)
 
             // Mini line graph (if data is available)
@@ -1486,11 +1470,13 @@ public struct DashboardView: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .background(Color.white.opacity(0.02))
-        .cornerRadius(14)
+        .background(
+            RoundedRectangle(cornerRadius: .cornerRadiusCard, style: .continuous)
+                .fill(Color.retraceSurface)
+        )
         .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .stroke(theme.controlBorderColor.opacity(0.6), lineWidth: 1)
+            RoundedRectangle(cornerRadius: .cornerRadiusCard, style: .continuous)
+                .strokeBorder(Color.retraceHairline, lineWidth: 1)
         )
     }
 
@@ -1507,7 +1493,7 @@ public struct DashboardView: View {
 
     private func formatStoragePerMonth() -> String {
         let dailyData = viewModel.dailyStorageData
-        guard !dailyData.isEmpty else { return "est. 0 GB/month" }
+        guard !dailyData.isEmpty else { return L10nFormat("est. %.1f GB/month", 0.0) }
 
         // Estimate based on current loaded daily storage series.
         let totalBytes = dailyData.reduce(0) { $0 + $1.value }
@@ -1515,7 +1501,7 @@ public struct DashboardView: View {
         let bytesPerDay = Double(totalBytes) / Double(daysWithData)
         let bytesPerMonth = bytesPerDay * 30.0
         let gbPerMonth = bytesPerMonth / 1_000_000_000
-        return String(format: "est. %.1f GB/month", gbPerMonth)
+        return L10nFormat("est. %.1f GB/month", gbPerMonth)
     }
 
     // MARK: - App Usage Section
@@ -1538,17 +1524,22 @@ public struct DashboardView: View {
             .padding(.vertical, 16)
             .zIndex(showAppUsageDatePopover ? 10 : 1)
 
-            Divider()
-                .background(Color.white.opacity(0.06))
+            Rectangle()
+                .fill(Color.retraceHairline)
+                .frame(height: 1)
                 .zIndex(showAppUsageDatePopover ? 9 : 0)
 
             appUsageSectionBody(layoutSize: appUsageLayout)
         }
-        .background(Color.white.opacity(0.03))
-        .cornerRadius(16)
+        .background(
+            RoundedRectangle(cornerRadius: .cornerRadiusCard, style: .continuous)
+                .fill(Color.retraceSurface)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: .cornerRadiusCard, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 16)
-                .stroke(themeBorderColor.opacity(1.2), lineWidth: 1.2)
+            RoundedRectangle(cornerRadius: .cornerRadiusCard, style: .continuous)
+                .strokeBorder(Color.retraceHairline, lineWidth: 1)
+                .allowsHitTesting(false)
         )
     }
 
@@ -1639,121 +1630,19 @@ public struct DashboardView: View {
         )
     }
 
-    /// Theme-aware base background color
-    /// Gold theme uses a warmer, darker tone that complements gold better than blue
+    /// Dashboard background: the same graphite surface for every accent.
     private var themeBaseBackground: Color {
-        switch currentTheme {
-        case .gold:
-            // Warm dark brown/slate that complements gold
-            // HSL roughly: 30°, 20%, 5% - a very dark warm gray with slight brown undertone
-            return Color(red: 15/255, green: 12/255, blue: 8/255)
-        default:
-            // Default deep blue for all other themes
-            return Color.retraceBackground
-        }
+        Color.retraceBackground
     }
 
-    /// Theme-aware ambient background with subtle glow effects
+    /// A faint top sheen instead of blurred glow orbs.
     private var themeAmbientBackground: some View {
-        let theme = currentTheme
-
-        // Use custom colors for better contrast against backgrounds
-        let ambientGlowColor: Color = {
-            switch theme {
-            case .blue:
-                // Deeper blue orb: #0e2a68
-                return Color(red: 14/255, green: 42/255, blue: 104/255)
-            case .gold:
-                // Warm amber instead of pure gold
-                return Color(red: 255/255, green: 160/255, blue: 60/255)
-            case .purple:
-                return theme.glowColor
-            }
-        }()
-
-        // Adjust opacity per theme for best visual balance
-        // Blue gets moderate opacity - enough presence without being theatrical
-        let glowOpacity: Double = {
-            switch theme {
-            case .blue: return 0.3
-            case .gold: return 0.05
-            case .purple: return 0.08
-            }
-        }()
-        let edgeGlowOpacity: Double = {
-            switch theme {
-            case .blue: return 0.6
-            case .gold: return 0.04
-            case .purple: return 0.06
-            }
-        }()
-        let cornerGlowOpacity: Double = {
-            switch theme {
-            case .blue: return 0.5
-            case .gold: return 0.03
-            case .purple: return 0.05
-            }
-        }()
-
-        return GeometryReader { geometry in
-            ZStack {
-                // Primary accent orb (top-left) - uses theme color
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [Color.retraceAccent.opacity(0.10), Color.clear],
-                            center: .center,
-                            startRadius: 0,
-                            endRadius: 300
-                        )
-                    )
-                    .frame(width: 600, height: 600)
-                    .offset(x: -200, y: -100)
-                    .blur(radius: 60)
-
-                // Secondary orb (top-left) - theme glow color
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [ambientGlowColor.opacity(glowOpacity), Color.clear],
-                            center: .center,
-                            startRadius: 0,
-                            endRadius: 250
-                        )
-                    )
-                    .frame(width: 500, height: 500)
-                    .offset(x: -150, y: -50)
-                    .blur(radius: 50)
-
-                // Top edge glow - all themes get this now
-                Rectangle()
-                    .fill(
-                        LinearGradient(
-                            colors: [ambientGlowColor.opacity(edgeGlowOpacity), Color.clear],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .frame(height: 150)
-                    .frame(maxWidth: .infinity)
-                    .position(x: geometry.size.width / 2, y: 0)
-                    .blur(radius: 30)
-
-                // Bottom-right corner glow - all themes get this now
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [ambientGlowColor.opacity(cornerGlowOpacity), Color.clear],
-                            center: .center,
-                            startRadius: 0,
-                            endRadius: 400
-                        )
-                    )
-                    .frame(width: 800, height: 800)
-                    .position(x: geometry.size.width, y: geometry.size.height)
-                    .blur(radius: 80)
-            }
-        }
+        LinearGradient(
+            colors: [Color.white.opacity(0.025), Color.clear],
+            startPoint: .top,
+            endPoint: UnitPoint(x: 0.5, y: 0.35)
+        )
+        .allowsHitTesting(false)
     }
 
     private var appUsageRangeControls: some View {
@@ -2063,11 +1952,11 @@ public struct DashboardView: View {
             }
 
             VStack(spacing: 8) {
-                Text(copy.title)
+                Text(L10n(copy.title))
                     .font(.retraceHeadline)
                     .foregroundColor(.retracePrimary)
 
-                Text(copy.message)
+                Text(L10n(copy.message))
                     .font(.retraceCallout)
                     .foregroundColor(.retraceSecondary)
                     .multilineTextAlignment(.center)
@@ -2373,7 +2262,7 @@ private struct UnexpectedRecordingStopBanner: View {
         let formatter = DateFormatter()
         formatter.dateStyle = .medium
         formatter.timeStyle = .short
-        return "Recording stopped unexpectedly at \(formatter.string(from: state.stoppedAt)). Please submit a bug report."
+        return L10nFormat("Recording stopped unexpectedly at %@. Please submit a bug report.", formatter.string(from: state.stoppedAt))
     }
 
     var body: some View {
@@ -2485,9 +2374,9 @@ private struct CrashReportBanner: View {
         let timestamp = formatter.string(from: report.capturedAt)
         switch report.source {
         case .watchdogAutoQuit:
-            return "Retrace auto-quit after a recent freeze at \(timestamp). Please submit a bug report."
+            return L10nFormat("Retrace auto-quit after a recent freeze at %@. Please submit a bug report.", timestamp)
         case .macOSDiagnosticReport:
-            return "macOS saved a recent Retrace crash report at \(timestamp). Please submit a bug report."
+            return L10nFormat("macOS saved a recent Retrace crash report at %@. Please submit a bug report.", timestamp)
         }
     }
 
@@ -2623,7 +2512,7 @@ private struct WALFailureCrashBanner: View {
         let formatter = DateFormatter()
         formatter.dateStyle = .medium
         formatter.timeStyle = .short
-        return "Retrace couldn't complete recovery at \(formatter.string(from: report.capturedAt)). New recordings may fail until storage is repaired."
+        return L10nFormat("Retrace couldn't complete recovery at %@. New recordings may fail until storage is repaired.", formatter.string(from: report.capturedAt))
     }
 
     var body: some View {
@@ -2868,7 +2757,7 @@ private struct CompactTopTooltip: ViewModifier {
         content
             .overlay(alignment: .top) {
                 if isVisible {
-                    Text(text)
+                    Text(L10n(text))
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundColor(.white.opacity(0.95))
                         .lineLimit(isMultiline ? 2 : 1)

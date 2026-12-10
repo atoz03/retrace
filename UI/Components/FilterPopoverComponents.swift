@@ -196,7 +196,7 @@ public struct FilterRow: View {
                             .font(RetraceMenuStyle.font)
                             .foregroundColor(shouldHighlight ? RetraceMenuStyle.textColor : RetraceMenuStyle.textColorMuted)
                             .lineLimit(1)
-                        Text(subtitle)
+                        Text(L10n(subtitle))
                             .font(.system(size: 11))
                             .foregroundColor(RetraceMenuStyle.textColorMuted.opacity(0.7))
                             .lineLimit(1)
@@ -590,7 +590,7 @@ public struct AppsFilterPopover: View {
                             showAllOption && filterMode == .include && searchText.isEmpty {
                             FilterRow(
                                 systemIcon: "square.grid.2x2.fill",
-                                title: "All Apps",
+                                title: L10n("All Apps"),
                                 isSelected: isAllAppsSelected,
                                 isKeyboardHighlighted: isAllAppsHighlighted
                             ) {
@@ -751,7 +751,7 @@ private struct FilterModeButton: View {
             HStack(spacing: 4) {
                 Image(systemName: icon)
                     .font(.system(size: 10, weight: .medium))
-                Text(title)
+                Text(L10n(title))
                     .font(.system(size: 11, weight: .medium))
             }
             .padding(.horizontal, 10)
@@ -988,7 +988,7 @@ public struct TagsFilterPopover: View {
                             if showAllOption && filterMode == .include && searchText.isEmpty {
                                 FilterRow(
                                     systemIcon: "tag",
-                                    title: "All Tags",
+                                    title: L10n("All Tags"),
                                     isSelected: isAllTagsSelected,
                                     isKeyboardHighlighted: isAllTagsHighlighted
                                 ) {
@@ -1643,7 +1643,7 @@ private struct TogglePillButton: View {
 
     var body: some View {
         Button(action: action) {
-            Text(title)
+            Text(L10n(title))
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundColor(isSelected ? .white : RetraceMenuStyle.textColorMuted)
                 .padding(.horizontal, 10)
@@ -1767,7 +1767,7 @@ public struct VisibilityFilterPopover: View {
                     // Visible Only option (default)
                     FilterRow(
                         systemIcon: "eye",
-                        title: "Visible Only",
+                        title: L10n("Visible Only"),
                         subtitle: "Show segments that aren't hidden",
                         isSelected: currentFilter == .hide,
                         isKeyboardHighlighted: highlightedIndex == 0
@@ -1783,7 +1783,7 @@ public struct VisibilityFilterPopover: View {
                     // Hidden Only option
                     FilterRow(
                         systemIcon: "eye.slash",
-                        title: "Hidden Only",
+                        title: L10n("Hidden Only"),
                         subtitle: "Show only hidden segments",
                         isSelected: currentFilter == .onlyHidden,
                         isKeyboardHighlighted: highlightedIndex == 1
@@ -1796,7 +1796,7 @@ public struct VisibilityFilterPopover: View {
                     // All Segments option
                     FilterRow(
                         systemIcon: "eye.circle",
-                        title: "All Segments",
+                        title: L10n("All Segments"),
                         subtitle: "Show both visible and hidden",
                         isSelected: currentFilter == .showAll,
                         isKeyboardHighlighted: highlightedIndex == 2
@@ -1882,7 +1882,7 @@ public struct CommentFilterPopover: View {
                 LazyVStack(spacing: 0) {
                     FilterRow(
                         systemIcon: "text.bubble",
-                        title: "All Frames",
+                        title: L10n("All Frames"),
                         subtitle: "Show frames regardless of comments",
                         isSelected: currentFilter == .allFrames,
                         isKeyboardHighlighted: highlightedIndex == 0
@@ -1897,7 +1897,7 @@ public struct CommentFilterPopover: View {
 
                     FilterRow(
                         systemIcon: "text.bubble.fill",
-                        title: "Comments Only",
+                        title: L10n("Comments Only"),
                         subtitle: "Show frames from commented segments",
                         isSelected: currentFilter == .commentsOnly,
                         isKeyboardHighlighted: highlightedIndex == 1
@@ -1909,7 +1909,7 @@ public struct CommentFilterPopover: View {
 
                     FilterRow(
                         systemIcon: "text.bubble.slash",
-                        title: "No Comments",
+                        title: L10n("No Comments"),
                         subtitle: "Show frames from segments without comments",
                         isSelected: currentFilter == .noComments,
                         isKeyboardHighlighted: highlightedIndex == 2
@@ -4037,7 +4037,7 @@ public struct DateRangeFilterPopover: View {
         guard let index = additionalRangeIndex(for: id) else {
             return "Additional range"
         }
-        return "Additional range #\(index + 2)"
+        return L10nFormat("Additional range #%lld", index + 2)
     }
 
     private func additionalRangeBinding(for id: UUID) -> Binding<String> {

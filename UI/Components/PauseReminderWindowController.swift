@@ -114,7 +114,7 @@ public class PauseReminderWindowController: NSObject, ObservableObject {
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .stationary]
 
         // Set the SwiftUI content
-        window.contentView = NSHostingView(rootView: contentView)
+        window.contentView = NSHostingView(rootView: contentView.retraceAppLanguage())
 
         // Position in top-right corner
         positionWindow(window)

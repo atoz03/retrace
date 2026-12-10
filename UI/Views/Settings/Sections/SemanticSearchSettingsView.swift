@@ -84,7 +84,7 @@ struct SemanticSearchSettingsCard: View {
                 }
 
                 if let statusText = model.statusText {
-                    Text(statusText)
+                    Text(L10n(statusText))
                         .font(.retraceCaption2)
                         .foregroundColor(.retraceSecondary)
                         .fixedSize(horizontal: false, vertical: true)

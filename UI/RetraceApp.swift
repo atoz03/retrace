@@ -221,6 +221,12 @@ struct RetraceApp: App {
 
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
 
+    init() {
+        // Before any window, menu or localized string exists, so Bundle.main, AppKit and SwiftUI
+        // all start in the interface language chosen in Settings.
+        AppLanguage.applyStoredPreferenceAtLaunch()
+    }
+
     // MARK: - Body
 
     var body: some Scene {
@@ -230,7 +236,7 @@ struct RetraceApp: App {
         }
         .commands {
             CommandGroup(replacing: .appSettings) {
-                Button("Settings…") { LaunchMenuRouting.showSettings() }
+                Button(L10n("Settings…")) { LaunchMenuRouting.showSettings() }
                     .keyboardShortcut(",", modifiers: .command)
             }
             CommandGroup(replacing: .newItem) {
@@ -272,6 +278,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var powerSettingsObserver: NSObjectProtocol?
     private var lowPowerModeObserver: NSObjectProtocol?
     private var storageVolumeDisconnectObserver: NSObjectProtocol?
+    private var appLanguageObserver: NSObjectProtocol?
     private var pendingPowerSettingsSnapshot: OCRPowerSettingsSnapshot?
     private var wasRecordingBeforeSleep = false
     private var lastKnownPowerSource: PowerStateMonitor.PowerSource?
@@ -362,9 +369,26 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setupExternalDashboardRevealObserver()
         setupCLIImageExportObserver()
         setupGhostAppLoggingObservers()
+        setupAppLanguageObserver()
         installMainMenuIfNeeded(force: true)
         applyDockIconVisibilityPreference()
         finishApplicationLaunch()
+    }
+
+    /// Rebuild the menus Retrace builds itself when the interface language changes in Settings.
+    private func setupAppLanguageObserver() {
+        appLanguageObserver = NotificationCenter.default.addObserver(
+            forName: .appLanguageDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if NSApp.activationPolicy() == .regular {
+                    self.installMainMenuIfNeeded(force: true)
+                }
+            }
+        }
     }
 
     private func finishApplicationLaunch() {
@@ -421,8 +445,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         if force || Self.mainMenuNeedsInstallation(existingMenu: NSApp.mainMenu, expectedTopLevelTitles: Self.topLevelMenuTitles(in: menu)) {
             NSApp.mainMenu = menu
-            NSApp.windowsMenu = menu.item(withTitle: "Window")?.submenu
-            NSApp.helpMenu = menu.item(withTitle: "Help")?.submenu
+            NSApp.windowsMenu = menu.item(withTitle: L10n("Window"))?.submenu
+            NSApp.helpMenu = menu.item(withTitle: L10n("Help"))?.submenu
         }
     }
 
@@ -447,6 +471,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return topLevelMenuTitles(in: existingMenu) != expectedTopLevelTitles
     }
 
+    /// Title of the Recording menu ("录制" in Chinese, where the status word "Recording" reads "录制中").
+    nonisolated static var recordingMenuTitle: String {
+        L10n("menu.recording", default: "Recording")
+    }
+
     static func makeMainMenu(appName: String, target: AppDelegate) -> NSMenu {
         let mainMenu = NSMenu(title: appName)
 
@@ -464,7 +493,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             systemImageName: String? = nil,
             target overrideTarget: AnyObject? = target
         ) -> NSMenuItem {
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: keyEquivalent)
+            let item = NSMenuItem(title: L10n(title), action: action, keyEquivalent: keyEquivalent)
             item.target = overrideTarget
             item.keyEquivalentModifierMask = modifiers
             if let systemImageName,
@@ -480,12 +509,22 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         target.populateMainAppMenu(appMenu, appName: appName)
         mainMenu.addItem(makeTopLevelMenu(appName, submenu: appMenu))
 
-        let recordingMenu = NSMenu(title: "Recording")
+        let recordingMenu = NSMenu(title: recordingMenuTitle)
         recordingMenu.delegate = target
         target.populateMainMenuRecording(recordingMenu)
-        mainMenu.addItem(makeTopLevelMenu("Recording", submenu: recordingMenu))
+        mainMenu.addItem(makeTopLevelMenu(recordingMenuTitle, submenu: recordingMenu))
 
-        let windowMenu = NSMenu(title: "Window")
+        let windowMenu = NSMenu(title: L10n("Window"))
+        // ⌘W for Dashboard, Settings, System Monitor and About; this menu replaces SwiftUI's, which also has it.
+        windowMenu.addItem(
+            makeMenuItem(
+                "Close Window",
+                action: #selector(NSWindow.performClose(_:)),
+                keyEquivalent: "w",
+                modifiers: [.command],
+                target: nil
+            )
+        )
         windowMenu.addItem(
             makeMenuItem(
                 "Minimize",
@@ -510,9 +549,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 target: nil
             )
         )
-        mainMenu.addItem(makeTopLevelMenu("Window", submenu: windowMenu))
+        mainMenu.addItem(makeTopLevelMenu(L10n("Window"), submenu: windowMenu))
 
-        let helpMenu = NSMenu(title: "Help")
+        let helpMenu = NSMenu(title: L10n("Help"))
         helpMenu.addItem(
             makeMenuItem(
                 "Get Help...",
@@ -529,7 +568,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 systemImageName: "text.book.closed"
             )
         )
-        mainMenu.addItem(makeTopLevelMenu("Help", submenu: helpMenu))
+        mainMenu.addItem(makeTopLevelMenu(L10n("Help"), submenu: helpMenu))
 
         return mainMenu
     }
@@ -538,7 +577,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switch menu.title {
         case Self.applicationMenuTitle():
             populateMainAppMenu(menu, appName: Self.applicationMenuTitle())
-        case "Recording":
+        case Self.recordingMenuTitle:
             populateMainMenuRecording(menu)
         default:
             break
@@ -558,7 +597,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(
             makeMainMenuItem(
-                "About \(appName)",
+                L10nFormat("About %@", appName),
                 action: #selector(handleMainMenuOpenAbout),
                 systemImageName: "info.circle"
             )
@@ -615,7 +654,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(
             makeMainMenuItem(
-                "Quit \(appName)",
+                L10nFormat("Quit %@", appName),
                 action: #selector(handleMainMenuQuit),
                 keyEquivalent: "q",
                 modifiers: [.command],
@@ -708,7 +747,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     ) -> NSMenuItem {
         let resolvedKeyEquivalent = shortcut?.menuKeyEquivalent ?? keyEquivalent
         let resolvedModifiers = shortcut?.modifiers.nsModifiers ?? modifiers
-        let item = NSMenuItem(title: title, action: action, keyEquivalent: resolvedKeyEquivalent)
+        let item = NSMenuItem(title: L10n(title), action: action, keyEquivalent: resolvedKeyEquivalent)
         item.target = self
         item.keyEquivalentModifierMask = resolvedModifiers
         if let systemImageName,
@@ -2117,10 +2156,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let seconds = remainingSeconds % 60
 
         if hours > 0 {
-            return String(format: "Resumes in %d:%02d:%02d", hours, minutes, seconds)
+            return L10nFormat("Resumes in %d:%02d:%02d", hours, minutes, seconds)
         }
 
-        return String(format: "Resumes in %02d:%02d", minutes, seconds)
+        return L10nFormat("Resumes in %02d:%02d", minutes, seconds)
     }
 
     private func dockRecordingMenuSymbolName() -> String {

@@ -1394,7 +1394,7 @@ public class SimpleTimelineViewModel: ObservableObject {
         guard previousSpeed != speed else { return }
 
         playbackSpeed = speed
-        presentTimelineHUDToast(message: "Speed \(speed == 1 ? "1x" : "\(Int(speed))x")")
+        presentTimelineHUDToast(message: L10nFormat("Speed %@", speed == 1 ? "1x" : "\(Int(speed))x"))
         if isPlaying {
             // Reschedule timer with new interval
             playbackTimer?.invalidate()
@@ -2413,7 +2413,7 @@ public class SimpleTimelineViewModel: ObservableObject {
         let wasPinned = isPrimaryDisplayPinned
         primaryDisplayID = displayID
         isPrimaryDisplayPinned = true
-        presentTimelineHUDToast(message: "Pinned \(displayLabel(for: displayID))")
+        presentTimelineHUDToast(message: L10nFormat("Pinned %@", displayLabel(for: displayID)))
 
         invalidatePinnedPrimaryFrame()
 
@@ -2922,7 +2922,7 @@ public class SimpleTimelineViewModel: ObservableObject {
 
         let sortedDisplays = availableDisplayIDs.sorted()
         if let index = sortedDisplays.firstIndex(of: displayID) {
-            return "Display \(index + 1)"
+            return L10nFormat("Display %lld", index + 1)
         }
         return "Display"
     }
