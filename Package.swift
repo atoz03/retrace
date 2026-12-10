@@ -12,6 +12,28 @@ import PackageDescription
 // let whisperIncludePath = whisperPath + "/include"
 // let whisperLibPath = whisperPath + "/lib"
 
+// MARK: - Build Profile
+// RETRACE_PROFILE=lean (the default) builds without on-device Smart Search: no embedding helper, and of the reranker
+// files only the pinned model identity (Smart Search can come later as a separately downloaded plugin pack, see
+// AppPaths.smartSearchPluginPath). RETRACE_PROFILE=full builds the embedding helper (when llama.cpp is built) and
+// ships the whole Search/Reranker folder. SwiftPM caches evaluated manifests without noticing environment changes:
+// after switching profiles build with `--manifest-cache none`, as dev.sh does.
+let retraceProfile = ProcessInfo.processInfo.environment["RETRACE_PROFILE"].flatMap { $0.isEmpty ? nil : $0 } ?? "lean"
+guard ["lean", "full"].contains(retraceProfile) else {
+    fatalError("RETRACE_PROFILE must be lean or full, not \(retraceProfile)")
+}
+let isFullProfile = retraceProfile == "full"
+// The generated reranker runtime now lives in Vendors/ettin-runtime; an older checkout may still have it here.
+let hasLegacyRerankerRuntime = FileManager.default.fileExists(atPath: "\(Context.packageDirectory)/Search/Reranker/Runtime")
+let searchRerankerResources: [Resource] = isFullProfile
+    ? [.copy("Reranker")]
+    : [.copy("Reranker/identity.json")]
+let searchRerankerExcludes: [String] = isFullProfile
+    ? []
+    : ["Reranker/ettin_helper.py"] + (hasLegacyRerankerRuntime ? ["Reranker/Runtime"] : [])
+// Lets tests state what each profile ships, for example that lean has no developer reranker helper.
+let profileTestSettings: [SwiftSetting] = isFullProfile ? [.define("RETRACE_FULL_PROFILE")] : []
+
 // MARK: - Package Definition
 
 let package = Package(
@@ -170,8 +192,8 @@ let package = Package(
                 "README.md",
                 "AGENTS.md",
                 "PROGRESS.md"
-            ],
-            resources: [.copy("Reranker")]
+            ] + searchRerankerExcludes,
+            resources: searchRerankerResources
         ),
         .testTarget(
             name: "SearchTests",
@@ -225,7 +247,8 @@ let package = Package(
                 "Storage",
                 .product(name: "SQLCipher", package: "swift-sqlcipher")
             ],
-            path: "App/Tests"
+            path: "App/Tests",
+            swiftSettings: profileTestSettings
             // ⚠️ RELEASE 2 ONLY - Whisper cSettings and linkerSettings removed for Release 1
         ),
 
@@ -257,6 +280,7 @@ let package = Package(
                 "CrashRecoveryHelper",
                 "CrashRecoverySupport",
                 "LaunchAgents",
+                "Resources",
                 "Tests",
                 "README.md",
                 "AGENTS.md",
@@ -313,11 +337,12 @@ let package = Package(
     ]
 )
 
-// MARK: - Semantic search embedding helper (optional)
+// MARK: - Semantic search embedding helper (full profile only)
 // RetraceEmbeddingHelper runs the embedding model on llama.cpp in its own process. It needs the static library
-// that scripts/build_llama_embedding.sh builds into Vendors/llamacpp. Without that library the package builds as
-// before and the app simply reports semantic search as unavailable.
-if FileManager.default.fileExists(atPath: "\(Context.packageDirectory)/Vendors/llamacpp/lib/libllamacpp.a") {
+// that scripts/build_llama_embedding.sh builds into Vendors/llamacpp. Without that library, or in the lean profile,
+// the package builds without it and the app reports semantic search as unavailable.
+if isFullProfile,
+   FileManager.default.fileExists(atPath: "\(Context.packageDirectory)/Vendors/llamacpp/lib/libllamacpp.a") {
     package.products.append(
         .executable(name: "RetraceEmbeddingHelper", targets: ["RetraceEmbeddingHelper"])
     )

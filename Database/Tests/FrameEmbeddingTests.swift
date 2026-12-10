@@ -18,7 +18,7 @@ final class FrameEmbeddingTests: XCTestCase {
         let db = try XCTUnwrap(connection)
         XCTAssertEqual(sqlite3_exec(db, "DROP TABLE frame_embedding; DELETE FROM schema_migrations WHERE version > 21;", nil, nil, nil), SQLITE_OK)
         try await MigrationRunner(db: db).runMigrations()
-        XCTAssertEqual(try scalar(db, "SELECT MAX(version) FROM schema_migrations"), 22)
+        XCTAssertEqual(try scalar(db, "SELECT MAX(version) FROM schema_migrations"), 23)
         XCTAssertEqual(try scalar(db, "SELECT COUNT(*) FROM frame WHERE id=\(frame.frameID)"), 1)
         XCTAssertEqual(try scalar(db, "SELECT COUNT(*) FROM frame_embedding"), 0)
         try await MigrationRunner(db: db).runMigrations()
@@ -32,7 +32,7 @@ final class FrameEmbeddingTests: XCTestCase {
         let db = try XCTUnwrap(connection)
         XCTAssertEqual(sqlite3_exec(db, "DELETE FROM schema_migrations WHERE version > 20; DROP INDEX idx_frame_processing_status; CREATE INDEX idx_frame_processing_status ON frame(processingStatus);", nil, nil, nil), SQLITE_OK)
         try await MigrationRunner(db: db).runMigrations()
-        XCTAssertEqual(try scalar(db, "SELECT MAX(version) FROM schema_migrations"), 22)
+        XCTAssertEqual(try scalar(db, "SELECT MAX(version) FROM schema_migrations"), 23)
         XCTAssertEqual(try scalar(db, "SELECT COUNT(*) FROM frame_embedding WHERE frameId=\(frame.frameID)"), 1)
         XCTAssertEqual(try scalar(db, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_frame_processing_status' AND sql LIKE '%WHERE processingStatus != 2%'"), 1)
     }

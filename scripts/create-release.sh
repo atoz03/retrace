@@ -7,11 +7,21 @@
 # 2. Exports a Developer ID signed app
 # Packaging, notarization, Sparkle signing, and publication follow separately.
 #
-# Usage: ./scripts/create-release.sh [version]
+# Usage: [RETRACE_PROFILE=lean|full] ./scripts/create-release.sh [version]
 # Example: ./scripts/create-release.sh 1.0.1
+#
+# RETRACE_PROFILE=lean (the default) releases the app without on-device Smart Search. RETRACE_PROFILE=full also
+# builds llama.cpp for the embedding helper and bundles the reranker runtime from Vendors/ettin-runtime/Runtime.
 # =============================================================================
 
 set -euo pipefail
+
+RETRACE_PROFILE="${RETRACE_PROFILE:-lean}"
+if [ "$RETRACE_PROFILE" != "lean" ] && [ "$RETRACE_PROFILE" != "full" ]; then
+    echo "ERROR: RETRACE_PROFILE must be lean or full, not ${RETRACE_PROFILE}"
+    exit 2
+fi
+RETRACE_RERANKER_RUNTIME="Vendors/ettin-runtime/Runtime"
 
 run_xcodebuild() {
     if command -v xcbeautify > /dev/null 2>&1; then
@@ -82,18 +92,29 @@ echo -e "${YELLOW}Preflight: Running sleep API guard...${NC}"
 ./scripts/check_no_nanoseconds_sleep.sh
 echo -e "${GREEN}  Sleep API guard passed${NC}"
 
-# The RetraceEmbeddingHelper target links llama.cpp from Vendors/llamacpp (not tracked by git).
-# Built here, before project.yml is touched, so a failed llama.cpp build leaves nothing modified.
-echo -e "${YELLOW}Preflight: Building llama.cpp for the semantic search helper...${NC}"
-./scripts/build_llama_embedding.sh
-echo -e "${GREEN}  llama.cpp ready${NC}"
+echo -e "Build profile: ${YELLOW}${RETRACE_PROFILE}${NC}"
+if [ "$RETRACE_PROFILE" = "full" ]; then
+    # The RetraceEmbeddingHelper target links llama.cpp from Vendors/llamacpp (not tracked by git).
+    # Built here, before project.yml is touched, so a failed llama.cpp build leaves nothing modified.
+    echo -e "${YELLOW}Preflight: Building llama.cpp for the semantic search helper...${NC}"
+    ./scripts/build_llama_embedding.sh
+    echo -e "${GREEN}  llama.cpp ready${NC}"
 
-# Smarter Search must never ship an invitation that requires a developer Python setup.
-if [ ! -x "Search/Reranker/Runtime/RetraceRerankerHelper" ] || [ ! -f "Search/Reranker/Runtime/runtime-info.json" ]; then
-    echo "ERROR: Prepare the standalone reranker with scripts/build_ettin_runtime.py before releasing."
-    exit 1
+    if [ -e "Search/Reranker/Runtime" ]; then
+        echo "ERROR: Move the generated runtime from Search/Reranker/Runtime to ${RETRACE_RERANKER_RUNTIME}; it would be bundled twice."
+        exit 1
+    fi
+    # Smarter Search must never ship an invitation that requires a developer Python setup.
+    if [ ! -x "${RETRACE_RERANKER_RUNTIME}/RetraceRerankerHelper" ] || [ ! -f "${RETRACE_RERANKER_RUNTIME}/runtime-info.json" ]; then
+        echo "ERROR: Prepare the standalone reranker with scripts/build_ettin_runtime.py before releasing."
+        exit 1
+    fi
+    bash scripts/sign_ettin_runtime.sh "$RETRACE_RERANKER_RUNTIME" "Developer ID Application"
+    RETRACE_PROFILE_FULL=YES
+else
+    RETRACE_PROFILE_FULL=NO
 fi
-bash scripts/sign_ettin_runtime.sh "Search/Reranker/Runtime" "Developer ID Application"
+export RETRACE_PROFILE RETRACE_PROFILE_FULL
 
 # Create releases directory
 mkdir -p "$RELEASES_DIR"
@@ -208,6 +229,9 @@ if [ ! -d "$APP_PATH" ]; then
 fi
 
 python3 scripts/check_no_bundled_models.py "$APP_PATH"
+if [ "$RETRACE_PROFILE" = "lean" ]; then
+    python3 scripts/check_lean_bundle.py "$APP_PATH"
+fi
 
 echo -e "${GREEN}  Export successful!${NC}"
 

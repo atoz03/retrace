@@ -139,6 +139,9 @@ public actor RetraceCLIService {
     private let timeParser: CLITimeParser
     private let imageExportHost: any CLIImageExportHosting
     private var isInitialized = false
+    /// MCP sessions: no per-request metric rows (the server batches `agent_mcp_request` counts) and no changes to
+    /// the latest-search result store that terminal `--result <n>` follow-ups read.
+    private var agentSessionMode = false
 
     private static let encodedMetadataFilterPrefix = "__retrace_meta_filter_v1__"
 
@@ -171,6 +174,27 @@ public actor RetraceCLIService {
         self.defaults = defaults
         self.timeParser = timeParser
         self.imageExportHost = imageExportHost
+    }
+
+    /// The source of a frame ID (native or Rewind), resolved the way `extract` resolves `--frame`.
+    public func frameSource(frameID: Int64) async throws -> FrameSource {
+        try await ensureInitialized()
+        return try await resolveFrameSelection(.frameID(frameID)).frame.source
+    }
+
+    public func enterAgentSessionMode() {
+        agentSessionMode = true
+    }
+
+    /// Opens the library once for an agent session, so the first tool call does not pay for it.
+    public func prepareForAgentSession() async throws {
+        try await ensureInitialized()
+    }
+
+    /// Writes batched agent metric counts when the database is open; otherwise they stay pending.
+    public func flushAgentMetrics() async {
+        guard isInitialized else { return }
+        await AgentMetrics.flushPending(coordinator: coordinator, defaults: defaults)
     }
 
     public func shutdown() async {
@@ -309,14 +333,20 @@ public actor RetraceCLIService {
         if request.rerank, request.semanticRankQuery == nil, request.sort == .relevance {
             await coordinator.prepareTextRerankerForCLI(defaults: defaults)
         }
-        let searchResults = try await coordinator.search(query: searchQuery, rerank: request.rerank)
-
-        try? await coordinator.recordMetricEvent(
-            metricType: .searches,
-            metadata: nil
+        let searchResults = try await coordinator.search(
+            query: searchQuery,
+            rerank: request.rerank,
+            recordsMetrics: !agentSessionMode
         )
 
-        if request.filterCount > 0,
+        if !agentSessionMode {
+            try? await coordinator.recordMetricEvent(
+                metricType: .searches,
+                metadata: nil
+            )
+        }
+
+        if !agentSessionMode, request.filterCount > 0,
            let metadata = try? Self.jsonString(
             FilteredSearchMetricMetadata(
                 queryLength: request.queryText.count,
@@ -345,14 +375,18 @@ public actor RetraceCLIService {
             limit: request.limit
         )
         let storedResultsAvailable: Bool
-        do {
-            try resultStore.saveLatestSearchResults(
-                queryText: request.queryText,
-                results: normalizedResults
-            )
-            storedResultsAvailable = true
-        } catch {
+        if agentSessionMode {
             storedResultsAvailable = false
+        } else {
+            do {
+                try resultStore.saveLatestSearchResults(
+                    queryText: request.queryText,
+                    results: normalizedResults
+                )
+                storedResultsAvailable = true
+            } catch {
+                storedResultsAvailable = false
+            }
         }
 
         return CLISearchOutput(
@@ -595,6 +629,8 @@ public actor RetraceCLIService {
                     CLIHelpSubcommandOutput(name: "usage", summary: "Summarize apps, websites, tabs, sessions, and switches."),
                     CLIHelpSubcommandOutput(name: "extract", summary: "Recover text, URLs, OCR, links, or frame images."),
                     CLIHelpSubcommandOutput(name: "inspect", summary: "Inspect OCR, queue, storage, metrics, and frame metadata."),
+                    CLIHelpSubcommandOutput(name: "sql", summary: "Read-only SQL over agent_frames, agent_text and agent_apps (needs Allow AI agents)."),
+                    CLIHelpSubcommandOutput(name: "mcp", summary: "Serve the MCP tools to an AI agent over stdin/stdout (needs Allow AI agents)."),
                     CLIHelpSubcommandOutput(name: "config", summary: "View or modify curated Retrace settings."),
                     CLIHelpSubcommandOutput(name: "help", summary: "Show command help and search guidance: retrace help <command> [topic]."),
                     CLIHelpSubcommandOutput(name: "completions", summary: "Generate shell completion scripts.")
@@ -1010,6 +1046,39 @@ public actor RetraceCLIService {
                     "retrace inspect system",
                     "retrace inspect frame --result 1"
                 ]
+            )
+        case ["sql"]:
+            return CLIHelpOutput(
+                topicPath: topic,
+                summary: "Run one read-only SELECT over the curated agent views. Requires Allow AI agents (Settings > Advanced, or `retrace config set cli.enabled true` and `retrace config set agents.enabled true`).",
+                usage: "retrace sql \"<SELECT ...>\" [--csv]",
+                notes: [
+                    "Views: " + AgentSQLViews.columns.sorted { $0.key < $1.key }.map { "\($0.key)(\($0.value.joined(separator: ", ")))" }.joined(separator: "; ") + ".",
+                    "Times: createdAt/firstSeen/lastSeen are ISO 8601 UTC strings; the *Ms columns are epoch milliseconds. textSource is accessibility, ocr or merged; textStatus is final, pending, redacting or failed.",
+                    "Redacted text is blank. Hidden segments and frames being deleted are left out. Image paths are not exposed; use `retrace extract image`.",
+                    "Limits: \(AgentSQLLimits.standard.maxRows) rows and \(AgentSQLLimits.standard.maxBytes / 1_048_576) MiB of cell data (the result says when it was truncated); statements stop after \(Int(AgentSQLLimits.standard.timeout)) s.",
+                    "Only SELECT/WITH/VALUES on these views: writes, PRAGMA, ATTACH, EXPLAIN, schema tables and other tables are refused (exit 65).",
+                    "The database opens read-only; Retrace does not need to be running."
+                ],
+                options: [CLIHelpOptionOutput(flag: "--csv", valueName: nil, description: "Write CSV with a header row instead of JSON.")],
+                examples: [
+                    "retrace sql \"SELECT appName, frameCount, activeSeconds FROM agent_apps ORDER BY activeSeconds DESC LIMIT 10\"",
+                    "retrace sql \"SELECT createdAt, windowTitle, substr(text, 1, 200) FROM agent_text WHERE text LIKE '%invoice%' ORDER BY createdAtMs DESC LIMIT 20\"",
+                    "retrace sql --csv \"SELECT date(createdAt) AS day, count(*) AS frames FROM agent_frames GROUP BY day\""
+                ]
+            )
+        case ["mcp"]:
+            return CLIHelpOutput(
+                topicPath: topic,
+                summary: "Serve Retrace to an AI agent with the Model Context Protocol over stdin/stdout (JSON-RPC 2.0; no network listener).",
+                usage: "retrace mcp",
+                notes: [
+                    "Tools: search, frames_around, frame_text, frame_image, usage, sql.",
+                    "Requires Allow AI agents (Settings > Advanced). Turning it off makes running sessions refuse further tool calls.",
+                    "frame_image needs the Retrace app running and exports only frames whose OCR and redaction are final.",
+                    "Register with Claude Code: claude mcp add retrace -- <path to RetraceCLI> mcp"
+                ],
+                examples: ["claude mcp add retrace -- /Applications/Retrace.app/Contents/MacOS/RetraceCLI mcp"]
             )
         case ["inspect", "metrics"]:
             return CLIHelpOutput(
@@ -2087,7 +2156,7 @@ public actor RetraceCLIService {
             defaultsKey: "keepFramesOnMouseMovement",
             category: "capture",
             valueType: .bool,
-            defaultValue: { .bool(true) }
+            defaultValue: { .bool(false) }
         ),
         CLIConfigDescriptor(
             key: "capture.onWindowChange",
@@ -2101,7 +2170,84 @@ public actor RetraceCLIService {
             defaultsKey: "captureOnMouseClick",
             category: "capture",
             valueType: .bool,
-            defaultValue: { .bool(false) }
+            defaultValue: { .bool(true) },
+            note: "Also enables typing-pause and scroll-settle timing; needs Input Monitoring."
+        ),
+        CLIConfigDescriptor(
+            key: "capture.mode",
+            defaultsKey: CaptureSchedulingMode.preferenceKey,
+            category: "capture",
+            valueType: .string,
+            allowedStringValues: CaptureSchedulingMode.allCases.map(\.rawValue),
+            defaultValue: { .string(CaptureSchedulingMode.eventDriven.rawValue) },
+            note: "event: app/window/title/click/typing/scroll/clipboard triggers plus an adaptive heartbeat. timer: fixed capture.interval. Unset with a custom interval keeps timer."
+        ),
+        CLIConfigDescriptor(
+            key: "capture.pixelDensity",
+            defaultsKey: CapturePixelDensity.preferenceKey,
+            category: "capture",
+            valueType: .string,
+            allowedStringValues: CapturePixelDensity.allCases.map(\.rawValue),
+            defaultValue: { .string(CapturePixelDensity.nominal.rawValue) },
+            note: "nominal stores 1x frames (2x for OCR only where accessibility text is poor); native stores Retina pixels."
+        ),
+        CLIConfigDescriptor(
+            key: "capture.onTypingPause",
+            defaultsKey: CaptureTriggerPreferences.typingPauseKey,
+            category: "capture",
+            valueType: .bool,
+            defaultValue: { .bool(true) },
+            note: "Event mode: capture when typing pauses. Needs Input Monitoring."
+        ),
+        CLIConfigDescriptor(
+            key: "capture.onScrollSettle",
+            defaultsKey: CaptureTriggerPreferences.scrollSettleKey,
+            category: "capture",
+            valueType: .bool,
+            defaultValue: { .bool(true) },
+            note: "Event mode: capture when scrolling settles. Needs Input Monitoring."
+        ),
+        CLIConfigDescriptor(
+            key: "capture.onClipboardChange",
+            defaultsKey: CaptureTriggerPreferences.clipboardChangeKey,
+            category: "capture",
+            valueType: .bool,
+            defaultValue: { .bool(true) },
+            note: "Event mode: capture after a copy (the pasteboard change count only; contents are never read)."
+        ),
+        CLIConfigDescriptor(
+            key: "capture.heartbeatSeconds",
+            defaultsKey: CaptureTriggerPreferences.heartbeatSecondsKey,
+            category: "capture",
+            valueType: .double,
+            defaultValue: { .double(CaptureTriggerPreferences.defaultHeartbeatSeconds) },
+            note: "Event mode: keep-alive capture interval while you are active. The idle heartbeat stays at 60 s.",
+            minimumDouble: CaptureTriggerPreferences.heartbeatRange.lowerBound,
+            maximumDouble: CaptureTriggerPreferences.heartbeatRange.upperBound
+        ),
+        CLIConfigDescriptor(
+            key: "ocr.languages",
+            defaultsKey: ProcessingConfig.recognitionLanguagesPreferenceKey,
+            category: "ocr",
+            valueType: .string,
+            defaultValue: { .string(ProcessingConfig.defaultRecognitionLanguages.joined(separator: ",")) },
+            note: "Comma-separated Vision language codes in priority order, e.g. zh-Hans,en-US. Applies after Retrace restarts."
+        ),
+        CLIConfigDescriptor(
+            key: "cli.enabled",
+            defaultsKey: AgentAccess.cliEnabledKey,
+            category: "agents",
+            valueType: .bool,
+            defaultValue: { .bool(false) },
+            note: "Shows the terminal command controls in Settings; AI agent access needs it on."
+        ),
+        CLIConfigDescriptor(
+            key: "agents.enabled",
+            defaultsKey: AgentAccess.agentAccessKey,
+            category: "agents",
+            valueType: .bool,
+            defaultValue: { .bool(false) },
+            note: "Allow AI agents: `retrace mcp` and `retrace sql` answer only while this and cli.enabled are on."
         ),
         CLIConfigDescriptor(
             key: "capture.collectInPageURLs",
@@ -2123,8 +2269,26 @@ public actor RetraceCLIService {
             defaultsKey: "maxStorageGB",
             category: "storage",
             valueType: .double,
-            defaultValue: { .double(50.0) },
+            defaultValue: { .double(10.0) },
             minimumDouble: 0
+        ),
+        CLIConfigDescriptor(
+            key: "storage.mode",
+            defaultsKey: StorageMode.preferenceKey,
+            category: "storage",
+            valueType: .string,
+            allowedStringValues: StorageMode.allCases.map(\.rawValue),
+            defaultValue: { .string(StorageMode.hybrid.rawValue) },
+            note: "hybrid: HEIC stills, compacted to 1x HEVC when idle on AC power. leanVideo: 1x HEVC at 6 Mbps. eventStills: HEIC stills only. textOnly: no pixels. Applies to frames captured after the change."
+        ),
+        CLIConfigDescriptor(
+            key: "storage.pixelRetentionDays",
+            defaultsKey: StorageMode.pixelRetentionPreferenceKey,
+            category: "storage",
+            valueType: .int,
+            defaultValue: { .int(StorageMode.defaultPixelRetentionDays) },
+            note: "Days to keep pixels (stills and video); 0 keeps them as long as the text. Text follows storage.retentionDays.",
+            minimumInt: 0
         ),
         CLIConfigDescriptor(
             key: "storage.useRewindData",
@@ -2545,6 +2709,7 @@ public actor RetraceCLIService {
 
     private func ensureInitialized() async throws {
         guard !isInitialized else { return }
+        try Self.requireStorageVolume()
         if storedCoordinator == nil { storedCoordinator = try coordinatorFactory() }
         try await coordinator.initializeForCLI(includeRewind: defaults.bool(forKey: "useRewindData"))
         isInitialized = true
@@ -2552,6 +2717,17 @@ public actor RetraceCLIService {
     }
 
     // Called only once a CLI query or normal app startup has initialized the database.
+    /// Fails when the library is on an external drive that is not mounted. Opening it anyway would read
+    /// nothing or create an empty library in the drive's place.
+    static func requireStorageVolume(
+        storageRoot: String = AppPaths.expandedStorageRoot,
+        volumesRoot: String = AppPaths.externalVolumesRoot
+    ) throws {
+        if case .unmounted(let mountPoint) = AppPaths.storageVolumeStatus(forPath: storageRoot, volumesRoot: volumesRoot) {
+            throw CLIError.storageUnavailable(storageRoot: storageRoot, mountPoint: mountPoint)
+        }
+    }
+
     public static func flushPendingMetrics(
         coordinator: AppCoordinator,
         defaults: UserDefaults = UserDefaults(suiteName: AppPaths.settingsSuiteName) ?? .standard
@@ -2564,6 +2740,7 @@ public actor RetraceCLIService {
                 defaults.set(pending, forKey: "cliPendingMetrics")
             } catch { break }
         }
+        await AgentMetrics.flushPending(coordinator: coordinator, defaults: defaults)
     }
 
     private func nearestFrame(to date: Date) async throws -> (matched: FrameReference?, previous: FrameReference?, next: FrameReference?) {
@@ -3171,26 +3348,7 @@ public actor RetraceCLIService {
     }
 
     private func resolvedAppDisplayName(for bundleID: String) -> String {
-        if let applicationURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID),
-           let bundle = Bundle(url: applicationURL) {
-            if let displayName = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String,
-               !displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return displayName
-            }
-            if let bundleName = bundle.object(forInfoDictionaryKey: "CFBundleName") as? String,
-               !bundleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return bundleName
-            }
-        }
-
-        let suffix = bundleIDSuffixComponent(bundleID)
-        guard !suffix.isEmpty else {
-            return bundleID
-        }
-
-        return suffix
-            .replacingOccurrences(of: "-", with: " ")
-            .replacingOccurrences(of: "_", with: " ")
+        CLIAppDisplayName.resolve(bundleID)
     }
 
     private func searchOptionHelp(includeLimit: Bool) -> [CLIHelpOptionOutput] {
@@ -3225,7 +3383,7 @@ public actor RetraceCLIService {
     _retrace_completions() {
       local cur prev words cword
       _init_completion || return
-      local commands="status apps search jump around open config usage extract inspect help completions"
+      local commands="status apps search jump around open config usage extract inspect sql mcp help completions"
 
       if [[ $cword -eq 1 ]]; then
         COMPREPLY=( $(compgen -W "$commands" -- "$cur") )
@@ -3270,6 +3428,8 @@ public actor RetraceCLIService {
       'usage:Summarize usage'
       'extract:Recover artifacts'
       'inspect:Inspect Retrace health'
+      'sql:Read-only SQL over agent views'
+      'mcp:MCP server for AI agents (stdio)'
       'help:Show CLI help'
       'completions:Generate completion scripts'
     )
@@ -3298,7 +3458,7 @@ public actor RetraceCLIService {
 
     private static let fishCompletionScript = """
     complete -c retrace -f
-    complete -c retrace -n '__fish_use_subcommand' -a 'status apps search jump around open config usage extract inspect help completions'
+    complete -c retrace -n '__fish_use_subcommand' -a 'status apps search jump around open config usage extract inspect sql mcp help completions'
     complete -c retrace -n '__fish_seen_subcommand_from apps' -a 'list'
     complete -c retrace -n '__fish_seen_subcommand_from usage' -a 'apps websites tabs sessions screen-time switches'
     complete -c retrace -n '__fish_seen_subcommand_from extract' -a 'text url links ocr image'
@@ -3394,6 +3554,7 @@ public actor RetraceCLIService {
     }
 
     private func recordCLICommandMetric(command: String, payload: [String: Any]) async throws {
+        guard !agentSessionMode else { return }
         let safeKeys: Set<String> = ["source", "key", "changed", "entryCount", "resultCount", "limit", "offset", "filterCount", "rerankRequested", "retrievalMode", "hasWebsiteFilter", "hasQueueStats", "hasEncodingStats", "frameID", "byteCount"]
         let safePayload = payload.filter { safeKeys.contains($0.key) }
         let metadata = Self.metricMetadata(safePayload.merging(["command": command]) { _, new in new })

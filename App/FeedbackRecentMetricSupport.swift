@@ -1,5 +1,6 @@
 import Foundation
 import Database
+import Shared
 
 public struct FeedbackRecentMetricEvent: Codable, Sendable, Equatable {
     public let timestamp: Date
@@ -278,6 +279,45 @@ enum FeedbackRecentMetricSupport {
             return allowlistedDetails(
                 from: payload,
                 keys: ["processingStatus"]
+            )
+        case .storageCapEnforcement:
+            return allowlistedDetails(
+                from: payload,
+                keys: ["outcome", "capGB", "usedBytes", "purgedVideos", "purgedStills", "reclaimedBytes"]
+            )
+        case .storageModeChanged:
+            return allowlistedDetails(from: payload, keys: ["from", "to", "source"])
+        case .pixelRetentionExpired:
+            return allowlistedDetails(
+                from: payload,
+                keys: ["retentionDays", "expiredStills", "expiredVideos", "reclaimedBytes"]
+            )
+        case .stillCompaction:
+            return allowlistedDetails(
+                from: payload,
+                keys: [
+                    "outcome", "frames", "videos", "stillBytes", "videoBytes", "skippedGroups", "missingStills",
+                    "targetBitrate"
+                ]
+            )
+        case .captureTriggerCounts:
+            return allowlistedDetails(
+                from: payload,
+                keys: ["mode", "kept", "deduped", "heartbeatSuspended"] + FrameCaptureTrigger.allCases.map(\.rawValue)
+            )
+        case .agentMCPRequest, .agentSQLQuery:
+            return allowlistedDetails(from: payload, keys: ["surface", "tool", "outcome", "count"])
+        case .agentAccessAction:
+            return allowlistedDetails(from: payload, keys: ["action", "source"])
+        case .settingsValueChanged:
+            return allowlistedDetails(from: payload, keys: ["settingKey", "value", "source"])
+        case .textSourceSplit:
+            return allowlistedDetails(
+                from: payload,
+                keys: [
+                    "frames", "accessibilityOnlyFrames", "ocrFrames", "mixedFrames", "qualitySamples",
+                    "imageLoadsSkipped", "inMemoryImages", "highDensityImages"
+                ]
             )
         default:
             return allowlistedDetails(

@@ -265,6 +265,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var powerSettingsApplyTask: Task<Void, Never>?
     private var powerSettingsObserver: NSObjectProtocol?
     private var lowPowerModeObserver: NSObjectProtocol?
+    private var storageVolumeDisconnectObserver: NSObjectProtocol?
     private var pendingPowerSettingsSnapshot: OCRPowerSettingsSnapshot?
     private var wasRecordingBeforeSleep = false
     private var lastKnownPowerSource: PowerStateMonitor.PowerSource?
@@ -720,6 +721,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return // User chose to quit or we're waiting for them to reconnect
         }
 
+        // Before the coordinator starts watching the library's drive.
+        setupStorageVolumeDisconnectObserver()
+
         do {
             let wrapper = AppCoordinatorWrapper()
             self.coordinatorWrapper = wrapper
@@ -753,7 +757,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
             // Setup power settings change observer
             setupPowerSettingsObserver()
-            ProcessCPUMonitor.shared.start()
+            // Process CPU/memory sampling starts when the System Monitor opens, not at launch.
 
             Log.info("[AppDelegate] Menu bar and window controllers initialized", category: .app)
 
@@ -1304,20 +1308,37 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let fm = FileManager.default
         let expandedPath = NSString(string: customPath).expandingTildeInPath
 
-        // Check if the custom path itself exists
-        // User explicitly set this path, so we should verify it's there
-        if fm.fileExists(atPath: expandedPath) {
+        // A folder at the path is not enough when the path is on an external drive: with the drive gone,
+        // what remains there (if anything) is on the startup disk.
+        let volumeStatus = AppPaths.storageVolumeStatus(forPath: expandedPath)
+        if volumeStatus.isAvailable, fm.fileExists(atPath: expandedPath) {
             return true // Custom path exists
         }
 
         // Custom path doesn't exist - determine the appropriate message
         let parentDir = (expandedPath as NSString).deletingLastPathComponent
-        let isDriveDisconnected = !fm.fileExists(atPath: parentDir)
+        let disconnectedMountPoint: String?
+        if case .unmounted(let mountPoint) = volumeStatus {
+            disconnectedMountPoint = mountPoint
+        } else {
+            disconnectedMountPoint = nil
+        }
+        let isDriveDisconnected = disconnectedMountPoint != nil || !fm.fileExists(atPath: parentDir)
 
         Log.warning("[AppDelegate] Custom storage path not found: \(expandedPath) (drive disconnected: \(isDriveDisconnected))", category: .app)
 
         let alert = NSAlert()
-        if isDriveDisconnected {
+        if let disconnectedMountPoint {
+            let driveName = (disconnectedMountPoint as NSString).lastPathComponent
+            alert.messageText = "Storage Drive Not Connected"
+            alert.informativeText = """
+                Retrace keeps its library on the drive "\(driveName)":
+                \(customPath)
+
+                Connect the drive to continue. Retrace continues by itself once the drive appears.
+                """
+            alert.addButton(withTitle: "Try Again")
+        } else if isDriveDisconnected {
             alert.messageText = "Storage Drive Not Found"
             alert.informativeText = """
                 Retrace is configured to store data at:
@@ -1340,14 +1361,35 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         alert.alertStyle = .warning
 
+        let tryAgainResponse: NSApplication.ModalResponse? = disconnectedMountPoint == nil ? nil : .alertFirstButtonReturn
+        let buttonOffset = tryAgainResponse == nil ? 0 : 1
         alert.addButton(withTitle: "Browse for Folder")
         alert.addButton(withTitle: "Reset to Default Location")
         alert.addButton(withTitle: "Quit")
 
+        // When the drive is mounted while the alert is up, carry on as if Try Again was clicked. A timer in the
+        // common modes keeps running inside the alert's modal session; the check is one statfs call.
+        var mountPollTimer: Timer?
+        if let tryAgainResponse {
+            let timer = Timer(timeInterval: 2, repeats: true) { _ in
+                MainActor.assumeIsolated {
+                    guard AppPaths.storageVolumeStatus(forPath: expandedPath).isAvailable else { return }
+                    NSApp.stopModal(withCode: tryAgainResponse)
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            mountPollTimer = timer
+        }
         let response = alert.runModal()
+        mountPollTimer?.invalidate()
 
-        switch response {
-        case .alertFirstButtonReturn:
+        if response == tryAgainResponse {
+            Log.info("[AppDelegate] Checking the storage drive again", category: .app)
+            return await checkStoragePathAvailable()
+        }
+
+        switch response.rawValue - buttonOffset {
+        case NSApplication.ModalResponse.alertFirstButtonReturn.rawValue:
             // Browse for folder - open at parent of the missing path
             if let newPath = await browseForDatabaseFolder(startingAt: parentDir) {
                 defaults.set(newPath, forKey: "customRetraceDBLocation")
@@ -1359,7 +1401,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 return await checkStoragePathAvailable()
             }
 
-        case .alertSecondButtonReturn:
+        case NSApplication.ModalResponse.alertSecondButtonReturn.rawValue:
             // Reset to default location
             defaults.removeObject(forKey: "customRetraceDBLocation")
             defaults.synchronize()
@@ -1371,6 +1413,24 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Log.info("[AppDelegate] User chose to quit", category: .app)
             requestImmediateTermination(skipQuitConfirmation: true)
             return false
+        }
+    }
+
+    /// Relaunches as soon as the library's drive disappears. Past that point any database read can crash the
+    /// process, so there is no prompt first: the relaunched app waits for the drive in its startup check, then
+    /// continues and resumes recording if it was on.
+    @MainActor
+    private func setupStorageVolumeDisconnectObserver() {
+        guard storageVolumeDisconnectObserver == nil else { return }
+        storageVolumeDisconnectObserver = NotificationCenter.default.addObserver(
+            forName: StorageVolumeNotification.didDisconnect,
+            object: nil,
+            queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                Log.warning("[AppDelegate] Library drive disconnected; relaunching", category: .app)
+                AppRelaunch.relaunch()
+            }
         }
     }
 

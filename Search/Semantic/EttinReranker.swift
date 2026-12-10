@@ -22,11 +22,14 @@ public final class EttinReranker: TextReranking, @unchecked Sendable {
         return try Data(contentsOf: url)
     }
 
+    /// The standalone reranker runtime: bundled in full builds, or from the Smart Search plugin pack (only when
+    /// signed by our team) in lean ones. Nil when there is none, or it needs a newer macOS.
     public static var bundledRuntimeURL: URL? {
         let root = resourceBundle.resourceURL
-        let candidate = [root?.appendingPathComponent("Reranker/Runtime/RetraceRerankerHelper"),
+        let bundled = [root?.appendingPathComponent("Reranker/Runtime/RetraceRerankerHelper"),
                 root?.appendingPathComponent("Runtime/RetraceRerankerHelper")]
             .compactMap { $0 }.first { FileManager.default.isExecutableFile(atPath: $0.path) }
+        let candidate = bundled ?? SmartSearchPlugin.trustedExecutable(at: SmartSearchPlugin.rerankerRuntimeExecutableURL)
         guard let candidate,
               let data = try? Data(contentsOf: candidate.deletingLastPathComponent().appendingPathComponent("runtime-info.json")),
               let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

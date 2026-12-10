@@ -359,6 +359,61 @@ public struct BooleanSearchQuery: Sendable {
         self.hasExplicitOperator = hasOperator
     }
 
+    /// Whether any positive term or phrase contains CJK text.
+    public var containsCJK: Bool {
+        groups.contains { $0.contains { CJKSearchText.containsCJK($0.sanitizedText) } }
+    }
+
+    /// Positive-term MATCH expression scoped to the OCR columns (`text`, `otherText`,
+    /// never `title`). Without CJK each group must match within one column, exactly
+    /// as before, with the `cjk` shadow column as one more alternative so Latin words
+    /// written flush against CJK ("使用Python") are found. A CJK term or phrase is
+    /// matched as a bigram phrase in `cjk`; other terms of its group keep the column
+    /// alternatives. `cjkColumn` is nil for databases without the shadow column
+    /// (imported Rewind libraries), which gives the plain two-column form.
+    public func scopedIncludeFTSQuery(formatTerm: (String) -> String, cjkColumn: String?) -> String {
+        let legacy = includeFTSQuery(formatTerm: formatTerm)
+        guard !legacy.isEmpty else { return "" }
+        guard let cjkColumn else {
+            return "((text:(\(legacy))) OR (otherText:(\(legacy))))"
+        }
+        guard containsCJK else {
+            return "((text:(\(legacy))) OR (otherText:(\(legacy))) OR (\(cjkColumn):(\(legacy))))"
+        }
+        let clauses = groups.map { group -> String in
+            var parts: [String] = []
+            var latin: [String] = []
+            for token in group {
+                let escaped = token.sanitizedText
+                guard let cjk = CJKSearchText.queryParts(for: escaped, prefixLatinTail: token.kind != .phrase) else {
+                    latin.append(token.kind == .phrase ? "\"\(escaped)\"" : formatTerm(escaped))
+                    continue
+                }
+                parts.append("(\(cjkColumn):(\(cjk.phrase)))")
+                latin += cjk.latinWords.map { "\"\($0)\"" }
+            }
+            if !latin.isEmpty {
+                let clause = latin.joined(separator: " ")
+                parts.append("((text:(\(clause))) OR (otherText:(\(clause))) OR (\(cjkColumn):(\(clause))))")
+            }
+            return parts.joined(separator: " AND ")
+        }
+        if clauses.count == 1 { return "(\(clauses[0]))" }
+        return "(" + clauses.map { "(\($0))" }.joined(separator: " OR ") + ")"
+    }
+
+    /// MATCH expression for one excluded term or phrase over the OCR columns, as
+    /// `((text:(x)) OR (otherText:(x)))`, or the bigram phrase in `cjk` for CJK text.
+    public static func scopedExclusionFTSQuery(for token: QueryToken, cjkColumn: String?) -> String {
+        let escaped = token.sanitizedText
+        if let cjkColumn, let cjk = CJKSearchText.queryParts(for: escaped, prefixLatinTail: false) {
+            let latin = cjk.latinWords.map { "((text:(\"\($0)\")) OR (otherText:(\"\($0)\")))" }
+            return "(" + ([("(\(cjkColumn):(\(cjk.phrase)))")] + latin).joined(separator: " AND ") + ")"
+        }
+        let quoted = "\"\(escaped)\""
+        return "((text:(\(quoted))) OR (otherText:(\(quoted))))"
+    }
+
     /// Parenthesized disjunction, with implicit AND inside each group. All leaves are escaped literals.
     public func includeFTSQuery(formatTerm: (String) -> String) -> String {
         let clauses = groups.map { group in

@@ -152,7 +152,11 @@ public final class EmbeddingHelperClient: TextEmbedding, ImageEmbedding, @unchec
         let bundle = Bundle.main.bundleURL
         candidates.append(bundle.appendingPathComponent("Contents/Helpers/\(name)"))
         candidates.append(bundle.appendingPathComponent("Contents/Library/Helpers/\(name)"))
-        return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
+        if let bundled = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) {
+            return bundled
+        }
+        // Lean builds have none: the helper can come from the Smart Search plugin pack, if signed by our team.
+        return SmartSearchPlugin.trustedExecutable(at: SmartSearchPlugin.embeddingHelperURL)
     }
 
     public func embed(_ texts: [String]) async throws -> [[Float]] {

@@ -61,6 +61,9 @@ public struct ExtractedText: Codable, Sendable {
     public let fullText: String            // Main content text concatenated for indexing (c0)
     public let chromeText: String          // UI chrome text concatenated (c1)
     public let metadata: FrameMetadata
+    /// Where the text came from: OCR, the saved accessibility reference alone, or
+    /// both (accessibility for the focused window, OCR for other windows).
+    public let textSource: TextSource
 
     public init(
         frameID: FrameID,
@@ -69,7 +72,8 @@ public struct ExtractedText: Codable, Sendable {
         chromeRegions: [TextRegion] = [],
         fullText: String? = nil,
         chromeText: String? = nil,
-        metadata: FrameMetadata = .empty
+        metadata: FrameMetadata = .empty,
+        textSource: TextSource = .ocr
     ) {
         self.frameID = frameID
         self.timestamp = timestamp
@@ -78,6 +82,24 @@ public struct ExtractedText: Codable, Sendable {
         self.fullText = fullText ?? regions.map(\.text).joined(separator: " ")
         self.chromeText = chromeText ?? chromeRegions.map(\.text).joined(separator: " ")
         self.metadata = metadata
+        self.textSource = textSource
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case frameID, timestamp, regions, chromeRegions, fullText, chromeText, metadata, textSource
+    }
+
+    /// Payloads written before `textSource` existed decode as OCR text.
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        frameID = try values.decode(FrameID.self, forKey: .frameID)
+        timestamp = try values.decode(Date.self, forKey: .timestamp)
+        regions = try values.decode([TextRegion].self, forKey: .regions)
+        chromeRegions = try values.decode([TextRegion].self, forKey: .chromeRegions)
+        fullText = try values.decode(String.self, forKey: .fullText)
+        chromeText = try values.decode(String.self, forKey: .chromeText)
+        metadata = try values.decode(FrameMetadata.self, forKey: .metadata)
+        textSource = (try? values.decodeIfPresent(TextSource.self, forKey: .textSource)).flatMap { $0 } ?? .ocr
     }
 
     public var isEmpty: Bool {

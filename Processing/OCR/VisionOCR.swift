@@ -10,8 +10,29 @@ public final class VisionOCR: OCRProtocol, @unchecked Sendable {
     /// Recognition languages for OCR
     let recognitionLanguages: [String]
 
-    public init(recognitionLanguages: [String] = ["en-US"]) {
-        self.recognitionLanguages = recognitionLanguages
+    public init(recognitionLanguages: [String] = ProcessingConfig.defaultRecognitionLanguages) {
+        self.recognitionLanguages = Self.supportedRecognitionLanguages(from: recognitionLanguages)
+    }
+
+    /// The requested language codes that Vision's accurate recognizer reads, in the requested order, so a code
+    /// typed into Settings or `retrace config set ocr.languages` that Vision does not know cannot make every OCR
+    /// request fail. Matching ignores case, and a bare language ("ja") takes Vision's first code for it ("ja-JP").
+    /// With none left, the defaults; when Vision cannot list its languages, the request unchanged.
+    public static func supportedRecognitionLanguages(from requested: [String]) -> [String] {
+        let probe = VNRecognizeTextRequest()
+        probe.recognitionLevel = .accurate
+        guard let supported = try? probe.supportedRecognitionLanguages(), !supported.isEmpty else {
+            return requested
+        }
+        var usable: [String] = []
+        for code in requested {
+            let match = supported.first { $0.caseInsensitiveCompare(code) == .orderedSame }
+                ?? (code.contains("-") ? nil : supported.first {
+                    $0.split(separator: "-").first.map { String($0).caseInsensitiveCompare(code) == .orderedSame } ?? false
+                })
+            if let match, !usable.contains(match) { usable.append(match) }
+        }
+        return usable.isEmpty ? ProcessingConfig.defaultRecognitionLanguages : usable
     }
 
     public func recognizeText(
@@ -129,7 +150,7 @@ public final class VisionOCR: OCRProtocol, @unchecked Sendable {
             let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
             let textRequest = VNRecognizeTextRequest()
             textRequest.recognitionLevel = .accurate
-            textRequest.recognitionLanguages = recognitionLanguages
+            textRequest.applyRecognitionLanguages(recognitionLanguages)
             textRequest.usesLanguageCorrection = false
 
             do {
@@ -201,12 +222,13 @@ public final class VisionOCR: OCRProtocol, @unchecked Sendable {
         previousFrame: CapturedFrame?,
         cache: FullFrameOCRCache,
         config: ProcessingConfig,
-        extractInstrumentation: ProcessingExtractRequestInstrumentation?
+        extractInstrumentation: ProcessingExtractRequestInstrumentation?,
+        skippedWindows: [CGRect] = []
     ) async throws -> RegionOCRResult {
         if let normalized = frame.metadata.ocrRegions,
            let regions = WindowOCRPlanner.pixelRegions(normalized, width: frame.width, height: frame.height) {
             return try await recognizeWindowRegions(frame: frame, previousFrame: previousFrame,
-                cache: cache, config: config, pixelRegions: regions)
+                cache: cache, config: config, pixelRegions: regions, skippedWindows: skippedWindows)
         }
         let totalStartTime = Date()
         let regionReason = "processing.ocr.vision_region"
@@ -711,7 +733,7 @@ public final class VisionOCR: OCRProtocol, @unchecked Sendable {
             let setupBaselineFootprintBytes = VisionOCRMemoryLedger.currentFootprintBytes()
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = Self.recognitionLevel(for: config)
-            request.recognitionLanguages = recognitionLanguages
+            request.applyRecognitionLanguages(recognitionLanguages)
             request.usesLanguageCorrection = requestConfig.usesLanguageCorrection
             request.preferBackgroundProcessing = config.preferBackgroundProcessing
             request.regionOfInterest = requestConfig.regionOfInterest ?? CGRect(x: 0, y: 0, width: 1, height: 1)
@@ -876,5 +898,17 @@ public final class VisionOCR: OCRProtocol, @unchecked Sendable {
                 attributedBytes: totalAttributedBytes
             )
         }
+    }
+}
+
+extension VNRecognizeTextRequest {
+    /// Sets the languages to read. With more than one, Vision detects the language
+    /// of each text block: with a fixed order the first language's model reads
+    /// everything, so Chinese-first misreads Latin letters (d→a, l→i) and widens
+    /// ASCII punctuation, while English-first drops Chinese. Measured on macOS 27
+    /// with rendered screens; see TextSourcePlannerTests.
+    func applyRecognitionLanguages(_ languages: [String]) {
+        recognitionLanguages = languages
+        automaticallyDetectsLanguage = languages.count > 1
     }
 }

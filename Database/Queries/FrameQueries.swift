@@ -14,8 +14,9 @@ public enum FrameQueries {
     static func insert(db: OpaquePointer, frame: FrameReference) throws -> Int64 {
         let sql = """
             INSERT INTO frame (
-                createdAt, imageFileName, segmentId, videoId, videoFrameIndex, isStarred, redactionReason, capture_trigger, processingStatus, displayID, isFocused
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 4, ?, ?);
+                createdAt, imageFileName, segmentId, videoId, videoFrameIndex, isStarred, redactionReason, capture_trigger, processingStatus, displayID, isFocused,
+                mediaKind, stillPath
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 4, ?, ?, ?, ?);
             """
 
         var statement: OpaquePointer?
@@ -50,8 +51,12 @@ public enum FrameQueries {
             sqlite3_bind_null(statement, 4)
         }
 
-        // videoFrameIndex: position within video (0-149)
-        sqlite3_bind_int(statement, 5, Int32(frame.frameIndexInSegment))
+        // videoFrameIndex: position within video (0-149); NULL for still and text-only frames
+        if frame.mediaKind == .video {
+            sqlite3_bind_int(statement, 5, Int32(frame.frameIndexInSegment))
+        } else {
+            sqlite3_bind_null(statement, 5)
+        }
 
         // isStarred: 0 or 1
         sqlite3_bind_int(statement, 6, 0)
@@ -65,6 +70,10 @@ public enum FrameQueries {
 
         // isFocused: was user looking at this display (1 = yes, 0 = secondary)
         sqlite3_bind_int(statement, 10, frame.metadata.isFocused ? 1 : 0)
+
+        // mediaKind/stillPath: where the pixels live ('video', 'still' or 'none')
+        sqlite3_bind_text(statement, 11, frame.mediaKind.rawValue, -1, SQLITE_TRANSIENT)
+        bindTextOrNull(statement, 12, frame.stillPath)
 
         guard sqlite3_step(statement) == SQLITE_DONE else {
             throw DatabaseError.queryFailed(
@@ -284,6 +293,27 @@ public enum FrameQueries {
         }
         if !(try hasColumn(db: db, table: "frame", column: "videoCurrentTime")) {
             try executeSQL(db: db, sql: "ALTER TABLE frame ADD COLUMN videoCurrentTime REAL;")
+        }
+    }
+
+    /// Adds `frame.textSource` (ocr, accessibility or merged; NULL until a frame's text is indexed). Additive and
+    /// outside the numbered migrations, like the in-page URL columns; read by the agent SQL views.
+    static func ensureTextSourceColumn(db: OpaquePointer) throws {
+        if !(try hasColumn(db: db, table: "frame", column: "textSource")) {
+            try executeSQL(db: db, sql: "ALTER TABLE frame ADD COLUMN textSource TEXT;")
+        }
+    }
+
+    static func setTextSource(db: OpaquePointer, frameID: Int64, textSource: String) throws {
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_prepare_v2(db, "UPDATE frame SET textSource = ? WHERE id = ?;", -1, &statement, nil) == SQLITE_OK else {
+            throw DatabaseError.queryFailed(query: "frame.textSource", underlying: String(cString: sqlite3_errmsg(db)))
+        }
+        sqlite3_bind_text(statement, 1, textSource, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_int64(statement, 2, frameID)
+        guard sqlite3_step(statement) == SQLITE_DONE else {
+            throw DatabaseError.queryFailed(query: "frame.textSource", underlying: String(cString: sqlite3_errmsg(db)))
         }
     }
 
@@ -884,7 +914,8 @@ public enum FrameQueries {
     static func getByID(db: OpaquePointer, id: FrameID) throws -> FrameReference? {
         let sql = """
             SELECT f.id, f.createdAt, f.segmentId, f.videoId, f.videoFrameIndex, f.isStarred, f.encodedAt,
-                   f.redactionReason, f.capture_trigger, s.bundleID, s.windowName, s.browserUrl, f.mousePosition, f.displayID, f.isFocused
+                   f.redactionReason, f.capture_trigger, s.bundleID, s.windowName, s.browserUrl, f.mousePosition, f.displayID, f.isFocused,
+                   f.mediaKind, f.stillPath
             FROM frame f
             LEFT JOIN segment s ON f.segmentId = s.id
             WHERE f.id = ?;
@@ -921,7 +952,8 @@ public enum FrameQueries {
     ) throws -> [FrameReference] {
         let sql = """
             SELECT f.id, f.createdAt, f.segmentId, f.videoId, f.videoFrameIndex, f.isStarred, f.encodedAt,
-                   f.redactionReason, f.capture_trigger, s.bundleID, s.windowName, s.browserUrl, f.mousePosition, f.displayID, f.isFocused
+                   f.redactionReason, f.capture_trigger, s.bundleID, s.windowName, s.browserUrl, f.mousePosition, f.displayID, f.isFocused,
+                   f.mediaKind, f.stillPath
             FROM frame f
             LEFT JOIN segment s ON f.segmentId = s.id
             WHERE f.createdAt >= ? AND f.createdAt <= ?
@@ -963,7 +995,8 @@ public enum FrameQueries {
     ) throws -> [FrameReference] {
         let sql = """
             SELECT f.id, f.createdAt, f.segmentId, f.videoId, f.videoFrameIndex, f.isStarred, f.encodedAt,
-                   f.redactionReason, f.capture_trigger, s.bundleID, s.windowName, s.browserUrl, f.mousePosition, f.displayID, f.isFocused
+                   f.redactionReason, f.capture_trigger, s.bundleID, s.windowName, s.browserUrl, f.mousePosition, f.displayID, f.isFocused,
+                   f.mediaKind, f.stillPath
             FROM frame f
             LEFT JOIN segment s ON f.segmentId = s.id
             WHERE f.createdAt < ?
@@ -1004,7 +1037,8 @@ public enum FrameQueries {
     ) throws -> [FrameReference] {
         let sql = """
             SELECT f.id, f.createdAt, f.segmentId, f.videoId, f.videoFrameIndex, f.isStarred, f.encodedAt,
-                   f.redactionReason, f.capture_trigger, s.bundleID, s.windowName, s.browserUrl, f.mousePosition, f.displayID, f.isFocused
+                   f.redactionReason, f.capture_trigger, s.bundleID, s.windowName, s.browserUrl, f.mousePosition, f.displayID, f.isFocused,
+                   f.mediaKind, f.stillPath
             FROM frame f
             LEFT JOIN segment s ON f.segmentId = s.id
             WHERE f.createdAt >= ?
@@ -1041,7 +1075,8 @@ public enum FrameQueries {
     static func getMostRecent(db: OpaquePointer, limit: Int) throws -> [FrameReference] {
         let sql = """
             SELECT f.id, f.createdAt, f.segmentId, f.videoId, f.videoFrameIndex, f.isStarred, f.encodedAt,
-                   f.redactionReason, f.capture_trigger, s.bundleID, s.windowName, s.browserUrl, f.mousePosition, f.displayID, f.isFocused
+                   f.redactionReason, f.capture_trigger, s.bundleID, s.windowName, s.browserUrl, f.mousePosition, f.displayID, f.isFocused,
+                   f.mediaKind, f.stillPath
             FROM frame f
             LEFT JOIN segment s ON f.segmentId = s.id
             ORDER BY f.createdAt DESC
@@ -1081,7 +1116,8 @@ public enum FrameQueries {
     ) throws -> [FrameReference] {
         let sql = """
             SELECT f.id, f.createdAt, f.segmentId, f.videoId, f.videoFrameIndex, f.isStarred, f.encodedAt,
-                   f.redactionReason, f.capture_trigger, s.bundleID, s.windowName, s.browserUrl, f.mousePosition, f.displayID, f.isFocused
+                   f.redactionReason, f.capture_trigger, s.bundleID, s.windowName, s.browserUrl, f.mousePosition, f.displayID, f.isFocused,
+                   f.mediaKind, f.stillPath
             FROM frame f
             INNER JOIN segment s ON f.segmentId = s.id
             WHERE s.bundleID = ?
@@ -1120,7 +1156,8 @@ public enum FrameQueries {
     static func getFramesPendingVideoEncoding(db: OpaquePointer, limit: Int) throws -> [FrameReference] {
         let sql = """
             SELECT f.id, f.createdAt, f.segmentId, f.videoId, f.videoFrameIndex, f.isStarred, f.encodedAt,
-                   f.redactionReason, f.capture_trigger, s.bundleID, s.windowName, s.browserUrl, f.mousePosition, f.displayID, f.isFocused
+                   f.redactionReason, f.capture_trigger, s.bundleID, s.windowName, s.browserUrl, f.mousePosition, f.displayID, f.isFocused,
+                   f.mediaKind, f.stillPath
             FROM frame f
             LEFT JOIN segment s ON f.segmentId = s.id
             WHERE f.videoId IS NULL
@@ -1404,6 +1441,11 @@ public enum FrameQueries {
         let displayID = UInt32(sqlite3_column_int(statement, 13))
         let isFocused = sqlite3_column_int(statement, 14) != 0
 
+        // Columns 15-16: where the pixels live (absent from older column lists)
+        let hasMediaColumns = sqlite3_column_count(statement) > 16
+        let mediaKind = FrameMediaKind(storedValue: hasMediaColumns ? getTextOrNil(statement, 15) : nil)
+        let stillPath = hasMediaColumns ? getTextOrNil(statement, 16) : nil
+
         let metadata = FrameMetadata(
             appBundleID: appBundleID,
             appName: nil, // Not stored in Rewind schema
@@ -1424,7 +1466,9 @@ public enum FrameQueries {
             frameIndexInSegment: videoFrameIndex,
             encodedAt: encodedAt,
             metadata: metadata,
-            source: .native
+            source: .native,
+            mediaKind: mediaKind,
+            stillPath: stillPath
         )
     }
 
@@ -1482,7 +1526,8 @@ public enum FrameQueries {
                 v.processingState,
                 v.fileSize,
                 v.frameCount,
-                (SELECT MAX(fr.rewrittenAt) FROM frame fr WHERE fr.videoId = f.videoId) AS videoReencodedAt, f.displayID, f.isFocused
+                (SELECT MAX(fr.rewrittenAt) FROM frame fr WHERE fr.videoId = f.videoId) AS videoReencodedAt, f.displayID, f.isFocused,
+                   f.mediaKind, f.stillPath
             FROM frame f
             LEFT JOIN segment s ON f.segmentId = s.id
             LEFT JOIN video v ON f.videoId = v.id
@@ -1532,9 +1577,11 @@ public enum FrameQueries {
             SELECT f.id, f.createdAt, f.segmentId, f.videoId, f.videoFrameIndex, f.encodedAt, f.processingStatus, f.redactionReason,
                    f.capture_trigger, s.bundleID, s.windowName, s.browserUrl, f.mousePosition,
                    v.path, v.frameRate, v.width, v.height, v.processingState, v.fileSize, v.frameCount,
-                   (SELECT MAX(fr.rewrittenAt) FROM frame fr WHERE fr.videoId = f.videoId) AS videoReencodedAt, f.displayID, f.isFocused
+                   (SELECT MAX(fr.rewrittenAt) FROM frame fr WHERE fr.videoId = f.videoId) AS videoReencodedAt, f.displayID, f.isFocused,
+                   f.mediaKind, f.stillPath
             FROM (
-                SELECT id, createdAt, segmentId, videoId, videoFrameIndex, encodedAt, processingStatus, redactionReason, capture_trigger, mousePosition, displayID, isFocused
+                SELECT id, createdAt, segmentId, videoId, videoFrameIndex, encodedAt, processingStatus, redactionReason, capture_trigger, mousePosition, displayID, isFocused,
+                       mediaKind, stillPath
                 FROM frame
                 ORDER BY createdAt DESC
                 LIMIT ?
@@ -1581,9 +1628,11 @@ public enum FrameQueries {
             SELECT f.id, f.createdAt, f.segmentId, f.videoId, f.videoFrameIndex, f.encodedAt, f.processingStatus, f.redactionReason,
                    f.capture_trigger, s.bundleID, s.windowName, s.browserUrl, f.mousePosition,
                    v.path, v.frameRate, v.width, v.height, v.processingState, v.fileSize, v.frameCount,
-                   (SELECT MAX(fr.rewrittenAt) FROM frame fr WHERE fr.videoId = f.videoId) AS videoReencodedAt, f.displayID, f.isFocused
+                   (SELECT MAX(fr.rewrittenAt) FROM frame fr WHERE fr.videoId = f.videoId) AS videoReencodedAt, f.displayID, f.isFocused,
+                   f.mediaKind, f.stillPath
             FROM (
-                SELECT id, createdAt, segmentId, videoId, videoFrameIndex, encodedAt, processingStatus, redactionReason, capture_trigger, mousePosition, displayID, isFocused
+                SELECT id, createdAt, segmentId, videoId, videoFrameIndex, encodedAt, processingStatus, redactionReason, capture_trigger, mousePosition, displayID, isFocused,
+                       mediaKind, stillPath
                 FROM frame
                 WHERE createdAt < ?
                 ORDER BY createdAt DESC
@@ -1630,9 +1679,11 @@ public enum FrameQueries {
             SELECT f.id, f.createdAt, f.segmentId, f.videoId, f.videoFrameIndex, f.encodedAt, f.processingStatus, f.redactionReason,
                    f.capture_trigger, s.bundleID, s.windowName, s.browserUrl, f.mousePosition,
                    v.path, v.frameRate, v.width, v.height, v.processingState, v.fileSize, v.frameCount,
-                   (SELECT MAX(fr.rewrittenAt) FROM frame fr WHERE fr.videoId = f.videoId) AS videoReencodedAt, f.displayID, f.isFocused
+                   (SELECT MAX(fr.rewrittenAt) FROM frame fr WHERE fr.videoId = f.videoId) AS videoReencodedAt, f.displayID, f.isFocused,
+                   f.mediaKind, f.stillPath
             FROM (
-                SELECT id, createdAt, segmentId, videoId, videoFrameIndex, encodedAt, processingStatus, redactionReason, capture_trigger, mousePosition, displayID, isFocused
+                SELECT id, createdAt, segmentId, videoId, videoFrameIndex, encodedAt, processingStatus, redactionReason, capture_trigger, mousePosition, displayID, isFocused,
+                       mediaKind, stillPath
                 FROM frame
                 WHERE createdAt >= ?
                 ORDER BY createdAt ASC
@@ -1678,7 +1729,8 @@ public enum FrameQueries {
             SELECT f.id, f.createdAt, f.segmentId, f.videoId, f.videoFrameIndex, f.encodedAt, f.processingStatus, f.redactionReason,
                    f.capture_trigger, s.bundleID, s.windowName, s.browserUrl, f.mousePosition,
                    v.path, v.frameRate, v.width, v.height, v.processingState, v.fileSize, v.frameCount,
-                   (SELECT MAX(fr.rewrittenAt) FROM frame fr WHERE fr.videoId = f.videoId) AS videoReencodedAt, f.displayID, f.isFocused
+                   (SELECT MAX(fr.rewrittenAt) FROM frame fr WHERE fr.videoId = f.videoId) AS videoReencodedAt, f.displayID, f.isFocused,
+                   f.mediaKind, f.stillPath
             FROM frame f
             LEFT JOIN segment s ON f.segmentId = s.id
             LEFT JOIN video v ON f.videoId = v.id
@@ -1742,6 +1794,11 @@ public enum FrameQueries {
             isFocused: sqlite3_column_int(statement, 22) != 0
         )
 
+        // Columns 23-24: where the pixels live
+        let hasMediaColumns = sqlite3_column_count(statement) > 24
+        let mediaKind = FrameMediaKind(storedValue: hasMediaColumns ? getTextOrNil(statement, 23) : nil)
+        let stillPath = hasMediaColumns ? getTextOrNil(statement, 24) : nil
+
         let frame = FrameReference(
             id: id,
             timestamp: timestamp,
@@ -1750,14 +1807,20 @@ public enum FrameQueries {
             frameIndexInSegment: frameIndexInSegment,
             encodedAt: encodedAt,
             metadata: metadata,
-            source: .native
+            source: .native,
+            mediaKind: mediaKind,
+            stillPath: stillPath
         )
 
         // Parse video info (columns 13-20: v.path, v.frameRate, v.width, v.height, v.processingState, v.fileSize, v.frameCount, MAX(frame.rewrittenAt for videoId))
         var videoInfo: FrameVideoInfo? = nil
         let videoPath = getTextOrNil(statement, 13)
 
-        if let videoPath = videoPath,
+        if mediaKind == .still {
+            // A still's pixels are its HEIC file; nil until the file is written.
+            videoInfo = stillPath.map { FrameVideoInfo.still(relativePath: $0, storageRoot: storageRoot) }
+        } else if mediaKind == .video,
+           let videoPath = videoPath,
            videoID.value > 0 {
             let frameRate = sqlite3_column_double(statement, 14)
             let width = sqlite3_column_type(statement, 15) != SQLITE_NULL
@@ -1792,7 +1855,7 @@ public enum FrameQueries {
                 fileSizeBytes: fileSizeBytes,
                 frameCount: frameCount
             )
-        } else {
+        } else if mediaKind == .video {
             Log.warning("[FrameQueries]   ⚠️ videoInfo is nil (videoPath=\(videoPath ?? "nil"), videoID=\(videoID.value))", category: .database)
         }
 

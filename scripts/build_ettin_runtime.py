@@ -3,7 +3,8 @@
 
 Run with the verified runtime prepared by setup_ettin_reranker.py. Build tools are
 installed into an isolated directory, never into that inference environment.
-Generated runtime binaries are ignored and copied as a Search bundle resource.
+The runtime goes to the ignored Vendors/ettin-runtime/Runtime; full-profile builds bundle it as
+Runtime/ in the Search resources (lean builds leave it out).
 Release signing must sign every nested Mach-O binary before the enclosing app.
 """
 import argparse, json, os, subprocess, sys
@@ -85,7 +86,9 @@ def main():
         '--add-data', str(root/'Search/Reranker/identity.json')+':.',
         str(root/'Search/Reranker/ettin_helper.py')], env=env, check=True)
     import shutil
-    destination = root/'Search/Reranker/Runtime'
+    # Outside the Search sources, so lean builds never pick it up; full builds bundle it from here.
+    destination = root/'Vendors/ettin-runtime/Runtime'
+    destination.parent.mkdir(parents=True, exist_ok=True)
     if destination.exists():
         raise SystemExit('Runtime already exists. Preserve or explicitly remove the previous generated runtime before replacing it.')
     shutil.copytree(work/'dist/RetraceRerankerHelper', destination, symlinks=True,

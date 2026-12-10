@@ -125,6 +125,7 @@ UI/
 │   ├── ProcessMemorySummaryCard.swift   # System Monitor memory table/card UI
 │   ├── RetraceAboutPanel.swift          # Custom About panel content and window factory used by the app menu
 │   ├── PreviewCacheMaintenance.swift # O(1) byte totals, bounded FIFO disk worker, batched cleanup, preview keys/costs
+│   ├── StillFrameImageLoader.swift     # Off-main HEIC decode for still-backed frames and StillFrameImageView
 │   └── UIMemoryEstimators.swift         # Shared UI memory-estimation helpers for telemetry
 ├── ViewModels/
 │   ├── SimpleTimelineViewModel.swift    # Fullscreen timeline state, caching, playback, filters, OCR overlays
@@ -172,7 +173,7 @@ UI/
     ├── DashboardAppUsageDateRangeTests.swift # Dashboard date/time range normalization and cache coverage
     ├── DashboardRevealSchedulerTests.swift # Activation/URL ordering, cancellation, and later Dock reopen coverage
     ├── DateRangePresetShortcutTests.swift # Date/time parsing, round-trip formatting, full-day bounds, and preset shortcuts
-    ├── CaptureIntervalSettingsTests.swift # Live capture-interval config update coverage
+    ├── CaptureIntervalSettingsTests.swift # Live capture-interval config updates, click capture default, legacy intervals keep the timer
     ├── ProcessCPUDisplayMetricsTests.swift # CPU sampler display math and live ranking coverage
     ├── SearchHighlightTooltipTests.swift # Search highlight tooltip hover/dismiss coverage
     ├── Dashboard/                        # Dashboard-specific XCTestCase files
@@ -815,6 +816,10 @@ Timeline index touches do not rescan sizes. JPEG NSCache entries have compressed
 
 - PreviewCacheEntryEpochs in PreviewCacheMaintenance.swift isolates frame eviction from unrelated reads/writes. Release read-miss epochs after all overlapping operations finish; keep whole-cache invalidation for clear/redaction.
 
+Process CPU/memory sampling (`ProcessCPUMonitor`) runs only while the System Monitor is visible; it is not started at launch, and it turns `MemoryLedger` live diagnostics on only while sampling.
+
+An external library drive: the startup check uses `AppPaths.storageVolumeStatus`, so a folder left where the drive was mounted does not pass. While the drive is missing the alert offers Try Again and continues by itself once the drive is mounted. When the drive disappears at runtime (`StorageVolumeNotification.didDisconnect`), the app relaunches at once without touching the database; the relaunched app waits in that startup check.
+
 Bundled development runs use `AppPaths` to isolate settings, library, Keychain service, logs, preview caches and instance locks for `io.retrace.app.dev`. Never launch a dev build against hardcoded production domains. The production crash-recovery launch agent stays disarmed in the dev app; debugging one app must not manage the other app’s helper.
 
 - `Tests/QuitRecoveryTests.swift` covers intentional quit cancellation of pending watchdog recovery.
@@ -855,3 +860,19 @@ The search filter bar exposes Hybrid, Keywords (FTS), and Semantic candidate sel
 CLI timeline links preserve an optional FrameSource through frame lookup and navigation filters; legacy links without a source retain their existing behavior. App-hosted CLI image exports carry the resolved source as well as the frame ID.
 
 CLI installation displays Command Conflict for unrelated command entries and disables Install, Repair, and Remove. The existing command location remains visible; users can move or rename that file themselves.
+
+### Still-backed frames
+
+- `FrameVideoInfo.isStillBacked` frames (hybrid and eventStills storage) are single HEIC files. Views that mount an AVPlayer for video (`PIPThumbnailView`, `FullscreenFrameView`, the timeline's historical frame content) show `StillFrameImageView` or the decoded image instead, and copy/share/zoom paths load the image with `StillFrameImageLoader`, which decodes on a detached task, never on the main thread. Request IDs guard late results after navigation.
+- `currentFrameMediaDisplayMode` treats only `isVideoBacked` frames as video; a still keeps the waiting-image fallback while it decodes. Load failures report an error only for non-video frames, and the developer "Open Video File" action is disabled for stills.
+- Search thumbnails need no change: rows carry `COALESCE(v.path, f.stillPath)` and the extractor dispatches `.heic`.
+- Resetting storage settings also restores `storageMode` (hybrid) and `pixelRetentionDays` (30). Settings > Storage > Screen Images changes both.
+
+### Lite settings cards
+
+- Storage: `LibrarySettingsCards.swift` holds Library Drive (`libraryDriveCard`: location, volume state from `LibraryStatusSnapshot` loaded on a detached task, free space, usage against the cap, folder picker disabled while recording, and a Restart prompt while the chosen folder differs from the one in use) and Screen Images (`screenImagesCard`: storage mode with hybrid recommended, pixel retention, storage limit; a shorter retention or a lower limit asks first).
+- Capture: `CaptureTriggerSettingsCard.swift` (`captureTriggersCard`): on activity or fixed interval, 1x or Retina 2x, the typing, scroll and clipboard triggers (event mode only, with the Input Monitoring note) and the heartbeat. Each change writes its preference, updates the running capture config and records `settings_value_changed`. The Capture Rate picker is disabled in event mode.
+- Power: `OCRLanguageSettingsCard.swift` (`ocrLanguagesCard`): presets or typed codes, filtered through `VisionOCR.supportedRecognitionLanguages` off the main thread, with a restart prompt.
+- Advanced: `AgentAccessSettingsCard.swift` (`aiAgentsCard`): "Allow AI agents" behind a confirmation alert (it also turns on `enableRetraceCLI`), then the copyable `claude mcp add` command for the bundled CLI; `agent_access_action` metrics.
+- Search: lean builds (`SemanticSearchSettingsModel.isAvailableInBuild == false`) show `SmartSearchPluginCard.swift` instead of the Smarter Search switches: not bundled, about 577 MB saved, the plugin folder, and whether a plugin there is signed by this app's team (checked off the main thread). "Show in Finder" opens the nearest existing folder and creates nothing; it records `plugin_folder_opened`.
+- The floating storage estimate uses `SettingsView.captureStorageEstimateRange` (see the root AGENTS.md); `UI/Tests/CaptureIntervalSettingsTests.swift` covers it. Settings search entries for the new cards live in `SettingsShellViewModel` and `SettingsSearchOverlay`.

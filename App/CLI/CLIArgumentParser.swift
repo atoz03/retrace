@@ -3,7 +3,7 @@ import Shared
 
 public struct CLIArgumentParser {
     private static let maxSearchRanges = 5
-    static let topLevelCommands = "status, apps, search, jump, around, open, config, usage, extract, inspect, help, completions"
+    static let topLevelCommands = "status, apps, search, jump, around, open, config, usage, extract, inspect, sql, mcp, help, completions"
     private let timeParser: CLITimeParser
 
     public init(timeParser: CLITimeParser = CLITimeParser()) {
@@ -53,6 +53,13 @@ public struct CLIArgumentParser {
             return .extract(try parseExtract(arguments: Array(arguments.dropFirst())))
         case "inspect":
             return .inspect(try parseInspect(arguments: Array(arguments.dropFirst())))
+        case "sql":
+            return .sql(try parseSQL(arguments: Array(arguments.dropFirst())))
+        case "mcp":
+            guard arguments.count == 1 else {
+                throw CLIError.usage("`mcp` does not accept additional arguments; it serves MCP over stdin/stdout.")
+            }
+            return .mcp
         case "help":
             return .help(try parseHelp(arguments: Array(arguments.dropFirst())))
         case "completions":
@@ -524,6 +531,40 @@ public struct CLIArgumentParser {
         throw CLIError.usage(
             "`open` requires one of `--result <n>`, `--frame <id>`, `--at <time>`, or `--query <text>`."
         )
+    }
+
+    /// `sql <query...> [--csv]`: the query may span several arguments, which are joined with spaces.
+    private func parseSQL(arguments: [String]) throws -> CLISQLRequest {
+        var format: CLISQLFormat = .json
+        var parts: [String] = []
+        var index = 0
+        while index < arguments.count {
+            let argument = arguments[index]
+            switch argument {
+            case "--csv":
+                format = .csv
+            case "--json":
+                format = .json
+            case "--":
+                parts.append(contentsOf: arguments[(index + 1)...])
+                index = arguments.count
+                continue
+            default:
+                if argument.hasPrefix("--"), !argument.contains(where: { $0.isWhitespace }) {
+                    throw CLIError.unknownOption(argument, command: "sql")
+                }
+                parts.append(argument)
+            }
+            index += 1
+        }
+        let query = parts.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else {
+            throw CLIError.usage(
+                "`sql` requires a SELECT statement.",
+                details: ["example": "retrace sql \"SELECT appName, frameCount FROM agent_apps ORDER BY frameCount DESC LIMIT 10\""]
+            )
+        }
+        return CLISQLRequest(query: query, format: format)
     }
 
     private func parseHelp(arguments: [String]) throws -> CLIHelpRequest {
@@ -1253,6 +1294,14 @@ public enum CLIError: LocalizedError, Sendable, Equatable {
     case imageExportHostUnavailable
     case imageExportTimedOut(Int64)
     case imageExportFailed(String)
+    /// The library is on an external drive that is not mounted.
+    case storageUnavailable(storageRoot: String, mountPoint: String)
+    /// `retrace sql` / `retrace mcp` while "Allow AI agents" (or the CLI itself) is off in Settings.
+    case agentAccessDisabled
+    /// Agent SQL refused or failed a query (not read-only, denied table, timeout, syntax error).
+    case sqlRejected(code: String, message: String)
+    /// The library database could not be opened read-only for agent SQL.
+    case databaseUnavailable(String)
 
     public var errorDescription: String? {
         payload.message
@@ -1400,6 +1449,30 @@ public enum CLIError: LocalizedError, Sendable, Equatable {
                 message: message,
                 details: nil
             )
+        case .storageUnavailable(let storageRoot, let mountPoint):
+            return CLIErrorPayload(
+                code: "storage_unavailable",
+                message: "The \(AppPaths.applicationSupportName) library at `\(storageRoot)` is on a drive that is not connected (`\(mountPoint)` is not mounted). Connect the drive and try again.",
+                details: ["storageRoot": storageRoot, "mountPoint": mountPoint]
+            )
+        case .agentAccessDisabled:
+            return CLIErrorPayload(
+                code: "agent_access_disabled",
+                message: "AI agent access is off. Turn on \"Allow AI agents\" in \(AppPaths.applicationSupportName) Settings > Advanced, or run `retrace config set cli.enabled true` and `retrace config set agents.enabled true`.",
+                details: ["settingKeys": "\(AgentAccess.cliEnabledKey), \(AgentAccess.agentAccessKey)"]
+            )
+        case .sqlRejected(let code, let message):
+            return CLIErrorPayload(
+                code: code,
+                message: message,
+                details: ["views": AgentSQLViews.names.joined(separator: ", ")]
+            )
+        case .databaseUnavailable(let message):
+            return CLIErrorPayload(
+                code: "database_unavailable",
+                message: message,
+                details: nil
+            )
         }
     }
 
@@ -1430,6 +1503,14 @@ public enum CLIError: LocalizedError, Sendable, Equatable {
              .imageExportTimedOut,
              .imageExportFailed:
             return 64
+        case .storageUnavailable:
+            return 69 // EX_UNAVAILABLE: retrying once the drive is connected can succeed.
+        case .agentAccessDisabled:
+            return 77 // EX_NOPERM
+        case .sqlRejected:
+            return 65 // EX_DATAERR
+        case .databaseUnavailable:
+            return 66 // EX_NOINPUT
         }
     }
 }

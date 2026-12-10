@@ -18,10 +18,11 @@ Storage/
 ├── FileManager/
 │   ├── TemporaryVideoLink.swift # Scoped AVAssetReader links removed on success/error
 │   ├── DirectoryManager.swift   # Directory structure management
-│   └── StorageHealthMonitor.swift # Disk space + I/O + volume health monitoring
+│   └── StorageHealthMonitor.swift # Disk space + I/O + volume health monitoring (volume events are announced only)
 ├── VideoEncoder/
 │   ├── HEVCEncoder.swift        # VideoToolbox HEVC encoding
-│   └── FrameConverter.swift     # Pixel format conversion
+│   ├── FrameConverter.swift     # Pixel format conversion
+│   └── StillSegmentEncoder.swift # HEIC stills -> one HEVC video (frame i = still i, 30 fps timing, explicit bitrate)
 ├── WAL/
 │   ├── WALManager.swift         # Versioned lossless/raw records, checksums, random reads, decoded byte limits
 │   └── RecoveryManager.swift    # Crash recovery and durable video-prefix reuse
@@ -31,6 +32,9 @@ Storage/
     ├── TemporaryVideoLinkTests.swift # Real file/link lifecycle regression
     ├── StorageManagerTests.swift
     ├── HEVCEncoderTests.swift
+    ├── StillStorageTests.swift  # HEIC write/read/redaction (scramble survives HEIC), compaction encode/install, totals
+    ├── HEVCLegibilityTests.swift # Real Vision OCR token preservation for HEIC and HEVC bitrates (opt-in sweep)
+    ├── TextScreenRenderer.swift # CoreText 1x text screens and Vision token helpers for the tests above
     └── TestLogger.swift
 ```
 
@@ -54,7 +58,8 @@ Location: `AppPaths.storageRoot` (default: `~/Library/Application Support/Retrac
 ```
 {storageRoot}/
 ├── retrace.db                     # SQLite database (owned by DATABASE)
-├── chunks/YYYYMM/DD/{videoID}      # HEVC MP4 video files
+├── chunks/YYYYMM/DD/{videoID}      # HEVC MP4 video files (capture segments and compacted stills)
+├── stills/YYYY-MM-DD/{frameID}.heic # Hybrid and eventStills hot tier: one private HEIC still per frame
 ├── wal/active_segment_{videoID}/
 │   ├── frames.bin                 # Independently compressed image records
 │   ├── frame_id_map.bin           # Database frame ID -> record offset
@@ -380,4 +385,15 @@ Keep the pre-append existence check for recovery before writing the next frame. 
 
 ### Capture-time journal admission
 
-`CaptureWALJournal` serially persists privacy-filtered screenshots and synchronizes each record before returning a receipt to capture. Receipt-bearing frames use the same incremental writer and WAL index during encoding; never append their pixels twice. Rotate capture journals at the per-segment frame limit or dimension changes. Keep a WAL whenever its journaled count exceeds the encoded prefix, including interrupted finalization. Normal shutdown drains the delivery stream before finalizing writers and closing database/storage services. `CaptureWALJournalTests` and `App/Tests/CaptureJournalPipelineTests.swift` cover pre-encoding recovery and real encoding/database delivery.
+`CaptureWALJournal` serially persists privacy-filtered screenshots and synchronizes each record before returning a receipt to capture. Receipt-bearing frames use the same incremental writer and WAL index during encoding; never append their pixels twice. Rotate capture journals at the per-segment frame limit or dimension changes. Keep a WAL whenever its journaled count exceeds the encoded prefix, including interrupted finalization. Normal shutdown drains the delivery stream before finalizing writers and closing database/storage services. `CaptureWALJournalTests` and `App/Tests/CaptureJournalPipelineTests.swift` cover pre-encoding recovery and real encoding/database delivery. A frame's transient native-density `ocrImage` stays attached in memory for OCR and is never journaled or encoded.
+
+### External storage volumes
+
+`StorageHealthMonitor` matches volume notifications to the storage path component by component (`AppPaths.path(_:isWithin:)`), so `/Volumes/disk 2` is not taken for `/Volumes/disk`. It only announces volume events: the app's `StorageVolumeMonitor` (App) pauses recording or relaunches, because once a volume is gone any database access can raise SIGBUS. The periodic health check treats a storage root whose volume is not mounted as inaccessible and never writes its keep-alive file there (it would land on the startup disk).
+
+### Still frames and compaction output
+
+- Still files are shared-protocol defaults on `StorageProtocol` (`writeStillFrame`, `readStillFrameImage`, `rewriteStillFrame`, `deleteStillFrame`), built on `Shared/StillFrameCodec.swift`: HEIC at `StorageMode.stillHEICQuality` (0.5), written to a temporary file, fsynced, renamed and its folder fsynced, mode 0600, only under `stills/` and never while the library volume is unmounted. They run off the storage actor so HEIC work never holds up video reads.
+- `readFrameFromPath`, `readFrameFromPathDecodeAll` and `HEVCStorageExtractor.extractFrame*` dispatch `.heic` paths to ImageIO (no caching: a redaction rewrite replaces a still under the same path). `getTotalStorageUsed` and `getStorageUsedForDateRange` count `stills/`.
+- `encodeStillsToSegment` encodes stills in order into `temp/compaction-<id>.mp4` with `StillSegmentEncoder` (all stills one size; any failure removes the output), `installEncodedStillSegment` moves it to its `chunks/` path durably, `discardEncodedStillSegment` removes it, and `removeStaleCompactionTemporaryFiles` clears output a crash left. The app layer owns the journals and the database commit (`App/StillCompactor.swift`).
+- `setCaptureTargetBitrate` gives new capture writers an explicit bitrate (the `leanVideo` mode); rewrites keep the configured encoder settings. An explicit bitrate bypasses the encoder's bitrate floors. Segments are timed at 30 fps, so a bitrate is a budget per 30 frames; `HEVCLegibilityTests` measures what survives.

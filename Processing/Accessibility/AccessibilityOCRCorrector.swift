@@ -103,7 +103,7 @@ public enum AccessibilityOCRCorrector {
 
     public static func correct(
         _ regions: [TextRegion], snapshot: AccessibilitySnapshot,
-        recognitionLanguages: [String] = ["en-US"], windowRegions: [CGRect]? = nil
+        recognitionLanguages: [String] = ProcessingConfig.defaultRecognitionLanguages, windowRegions: [CGRect]? = nil
     ) async -> [TextRegion] {
         guard !regions.isEmpty, !snapshot.elements.isEmpty, !snapshot.truncated else { return regions }
         if let windows = windowRegions {

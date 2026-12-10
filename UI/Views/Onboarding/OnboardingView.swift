@@ -439,7 +439,7 @@ public struct OnboardingView: View {
                     await coordinator.onboardingManager.setDashboardShortcut(dashboardShortcut.toConfig)
                     await refreshActiveGlobalShortcuts()
                 }
-                withAnimation { currentStep = 9 }
+                withAnimation { currentStep = 10 }
             }) {
                 Text("Continue")
                     .font(.retraceHeadline)
@@ -585,18 +585,22 @@ public struct OnboardingView: View {
     }
 
     private func advanceFromWelcomeStep() {
-        withAnimation { currentStep = 2 }
+        withAnimation { currentStep = 3 }
     }
 
     private func goToPreviousOnboardingStep() {
         withAnimation {
             switch currentStep {
+            case 3:
+                currentStep = 1
             case 8:
                 if hasRewindData != true {
                     currentStep = 6
                 } else {
                     currentStep = 7
                 }
+            case 10:
+                currentStep = 8
             default:
                 currentStep -= 1
             }
@@ -3021,11 +3025,16 @@ public struct OnboardingView: View {
         // Mark that user has requested accessibility - this enables polling for this permission
         accessibilityRequested = true
 
-        // Request accessibility permission with prompt
+        // Request accessibility permission with prompt (registers app in Accessibility list)
         let options: NSDictionary = [
             kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true
         ]
         _ = AXIsProcessTrustedWithOptions(options)
+
+        // macOS 26/27 often suppresses the AX prompt dialog without opening System Settings;
+        // always open Privacy & Security -> Accessibility directly.
+        SystemSettingsOpener.openAccessibilitySettings()
+        startWaitingForSystemSettingsReturn()
 
         // Start polling for permission
         Task {

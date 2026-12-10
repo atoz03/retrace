@@ -69,13 +69,22 @@ enum SettingsDefaults {
     static let videoQuality: Double = 0.5
     static let deleteDuplicateFrames = true
     static let deduplicationThreshold: Double = CaptureConfig.defaultDeduplicationThreshold
-    static let keepFramesOnMouseMovement = true
+    static let keepFramesOnMouseMovement = false
     static let captureOnWindowChange = true
-    static let captureOnMouseClick = false
+    static let captureOnMouseClick = true
     static let collectInPageURLsExperimental = false
+    static let captureSchedulingMode: CaptureSchedulingMode = .eventDriven
+    static let capturePixelDensity: CapturePixelDensity = .nominal
+    static let captureOnTypingPause = true
+    static let captureOnScrollSettle = true
+    static let captureOnClipboardChange = true
+    static let captureHeartbeatSeconds: Double = CaptureTriggerPreferences.defaultHeartbeatSeconds
+    static let ocrRecognitionLanguages = ProcessingConfig.defaultRecognitionLanguages.joined(separator: ",")
 
     static let retentionDays: Int = 0
-    static let maxStorageGB: Double = 50.0
+    static let maxStorageGB: Double = 10.0
+    static let storageMode: StorageMode = .hybrid
+    static let pixelRetentionDays: Int = StorageMode.defaultPixelRetentionDays
     static let useRewindData = false
     static let rewindCutoffDate = ServiceContainer.defaultRewindCutoffDate()
 
@@ -93,6 +102,7 @@ enum SettingsDefaults {
     static let showFrameIDs = false
     static let enableFrameIDSearch = false
     static let enableRetraceCLI = false
+    static let enableAgentAccess = false
     static let showOCRDebugOverlay = false
     static let showVideoControls = false
     static let showMenuBarCaptureFeedback = false

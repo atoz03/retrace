@@ -295,7 +295,17 @@ extension SettingsView {
             await applyCaptureConfigMutation(
                 successLog: "[SettingsView] Capture interval updated to: \(captureIntervalSeconds)s",
                 failureLog: "[SettingsView] Failed to update capture interval",
-                transform: { $0.updating(captureIntervalSeconds: captureIntervalSeconds) },
+                transform: { config in
+                    // A customized interval keeps the legacy timer unless a mode was chosen explicitly.
+                    let defaults = UserDefaults(suiteName: AppPaths.settingsSuiteName) ?? .standard
+                    return config.updating(
+                        captureIntervalSeconds: captureIntervalSeconds,
+                        schedulingMode: CaptureSchedulingMode.resolved(
+                            storedMode: defaults.string(forKey: CaptureSchedulingMode.preferenceKey),
+                            captureIntervalSeconds: captureIntervalSeconds
+                        )
+                    )
+                },
                 onSuccess: { _ in
                     if captureIntervalSeconds > 0 {
                         await MainActor.run {
@@ -439,6 +449,13 @@ extension SettingsView {
         captureOnMouseClick = SettingsDefaults.captureOnMouseClick
         isProgrammaticMouseClickCaptureToggleChange = false
         captureMousePosition = SettingsDefaults.captureMousePosition
+        // Leave no explicit scheduling choice: the default interval resolves to event-driven capture.
+        captureModeRaw = nil
+        capturePixelDensityRaw = SettingsDefaults.capturePixelDensity.rawValue
+        captureOnTypingPause = SettingsDefaults.captureOnTypingPause
+        captureOnScrollSettle = SettingsDefaults.captureOnScrollSettle
+        captureOnClipboardChange = SettingsDefaults.captureOnClipboardChange
+        captureHeartbeatSeconds = SettingsDefaults.captureHeartbeatSeconds
         collectInPageURLsExperimental = SettingsDefaults.collectInPageURLsExperimental
         inPageURLVerificationByBundleID = [:]
         inPageURLVerificationBusyBundleIDs = []
@@ -455,7 +472,13 @@ extension SettingsView {
                         deduplicationThreshold: SettingsDefaults.deduplicationThreshold,
                         keepFramesOnMouseMovement: SettingsDefaults.keepFramesOnMouseMovement,
                         captureOnWindowChange: SettingsDefaults.captureOnWindowChange,
-                        captureOnMouseClick: SettingsDefaults.captureOnMouseClick
+                        captureOnMouseClick: SettingsDefaults.captureOnMouseClick,
+                        schedulingMode: SettingsDefaults.captureSchedulingMode,
+                        pixelDensity: SettingsDefaults.capturePixelDensity,
+                        captureOnTypingPause: SettingsDefaults.captureOnTypingPause,
+                        captureOnScrollSettle: SettingsDefaults.captureOnScrollSettle,
+                        captureOnClipboardChange: SettingsDefaults.captureOnClipboardChange,
+                        heartbeatIntervalSeconds: .some(nil)
                     )
                 }
             )
@@ -468,6 +491,8 @@ extension SettingsView {
     func resetStorageSettings() {
         retentionDays = SettingsDefaults.retentionDays
         maxStorageGB = SettingsDefaults.maxStorageGB
+        storageModeRaw = SettingsDefaults.storageMode.rawValue
+        pixelRetentionDays = SettingsDefaults.pixelRetentionDays
         retentionSettingChanged = true
         startRetentionChangeTimer()
     }
@@ -539,6 +564,10 @@ extension SettingsView {
         showFrameIDs = SettingsDefaults.showFrameIDs
         enableFrameIDSearch = SettingsDefaults.enableFrameIDSearch
         enableRetraceCLI = SettingsDefaults.enableRetraceCLI
+        if enableAgentAccess != SettingsDefaults.enableAgentAccess {
+            enableAgentAccess = SettingsDefaults.enableAgentAccess
+            recordAgentAccessAction(SettingsDefaults.enableAgentAccess ? "enabled" : "disabled", source: "settings.reset")
+        }
         showVideoControls = SettingsDefaults.showVideoControls
         showMenuBarCaptureFeedback = SettingsDefaults.showMenuBarCaptureFeedback
         refreshRetraceCLIStatus()

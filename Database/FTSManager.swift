@@ -291,7 +291,13 @@ public actor FTSManager: FTSProtocol {
                 searchRanking.rowid, ds.frameId, f.createdAt, s.bundleID, s.windowName,
                 bm25(searchRanking) as rank,
                 f.videoId, f.videoFrameIndex,
-                snippet(searchRanking, -1, '<mark>', '</mark>', '...', 16) AS snippet
+                CASE
+                    -- Column 3 holds CJK bigrams for matching only; show the OCR text instead.
+                    WHEN snippet(searchRanking, -1, '<mark>', '</mark>', '...', 16)
+                        = snippet(searchRanking, 3, '<mark>', '</mark>', '...', 16)
+                    THEN snippet(searchRanking, 0, '', '', '...', 16)
+                    ELSE snippet(searchRanking, -1, '<mark>', '</mark>', '...', 16)
+                END AS snippet
             FROM searchRanking
             JOIN (
                 SELECT frameId, MAX(docid) AS docid

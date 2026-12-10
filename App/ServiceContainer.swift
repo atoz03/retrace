@@ -34,6 +34,8 @@ public actor ServiceContainer {
     public let modelManager: ModelManager
     nonisolated public let onboardingManager: OnboardingManager
     public let retentionManager: RetentionManager
+    /// Idle compaction of hybrid-mode stills into video.
+    public let stillCompactor: StillCompactor
     public var dataAdapter: DataAdapter?
     public var processingQueue: FrameProcessingQueue?
     /// Search by meaning. Created during `initialize()`; does nothing until enabled in Settings.
@@ -165,6 +167,7 @@ public actor ServiceContainer {
             storage: storage,
             search: search
         )
+        self.stillCompactor = StillCompactor(database: database, storage: storage)
 
         Log.info("ServiceContainer created", category: .app)
     }
@@ -242,6 +245,7 @@ public actor ServiceContainer {
             storage: storage,
             search: search
         )
+        self.stillCompactor = StillCompactor(database: database, storage: storage)
 
         Log.info("ServiceContainer created (in-memory mode)", category: .app)
     }
@@ -335,7 +339,8 @@ public actor ServiceContainer {
             storage: storage,
             processing: processing,
             search: search,
-            config: .default
+            config: .default,
+            capturedFrameCache: .shared
         )
         self.processingQueue = queue
         Log.info("✓ Processing queue initialized", category: .app)
@@ -382,6 +387,7 @@ public actor ServiceContainer {
         // 10. Start retention manager (runs periodic cleanup based on user settings)
         await retentionManager.start()
         Log.info("✓ Retention manager started", category: .app)
+        await stillCompactor.start()
 
         // Capture is initialized when startCapture() is called
 
@@ -851,8 +857,9 @@ public actor ServiceContainer {
         // // Audio processing will complete when stream ends
         // Log.info("✓ Audio processing drained", category: .app)
 
-        // Stop retention manager
+        // Stop retention manager and still compaction
         await retentionManager.stop()
+        await stillCompactor.stop()
         Log.info("✓ Retention manager stopped", category: .app)
 
         // Stop semantic indexing and the embedding helper before the database closes. Wait for the batch in
@@ -1077,16 +1084,20 @@ struct StorageFrameImageProvider: FrameImageProviding {
 extension StorageConfig {
     public static var `default`: StorageConfig {
         // Read settings from UserDefaults (synced with Settings UI)
-        // Defaults: retention = forever (0/nil), storage = unlimited (500GB max)
+        // Defaults: retention = forever (0/nil); storage cap = 10 GB (0 turns the cap off)
         let defaults = UserDefaults(suiteName: AppPaths.settingsSuiteName) ?? .standard
         let retentionDays = defaults.object(forKey: "retentionDays") as? Int ?? 0
-        let maxStorageGB = defaults.object(forKey: "maxStorageGB") as? Double ?? 500.0
+        let maxStorageGB = defaults.object(forKey: "maxStorageGB") as? Double ?? 10.0
 
         return StorageConfig(
             storageRootPath: AppPaths.storageRoot,
-            retentionDays: retentionDays == 0 ? nil : retentionDays, // 0 = forever
+            retentionDays: retentionDays == 0 ? nil : retentionDays, // 0 = forever (text retention)
             maxStorageGB: maxStorageGB,
-            segmentDurationSeconds: 300  // 5 minutes
+            segmentDurationSeconds: 300,  // 5 minutes
+            storageMode: StorageMode.resolved(storedMode: defaults.string(forKey: StorageMode.preferenceKey)),
+            pixelRetentionDays: StorageMode.resolvedPixelRetentionDays(
+                stored: defaults.object(forKey: StorageMode.pixelRetentionPreferenceKey) as? Int
+            )
         )
     }
 }
@@ -1106,7 +1117,7 @@ extension CaptureConfig {
         let deleteDuplicateFrames = defaults.object(forKey: "deleteDuplicateFrames") as? Bool ?? true
         // Deduplication threshold - how similar frames must be to be considered duplicates
         let deduplicationThreshold = defaults.object(forKey: "deduplicationThreshold") as? Double ?? CaptureConfig.defaultDeduplicationThreshold
-        let keepFramesOnMouseMovement = defaults.object(forKey: "keepFramesOnMouseMovement") as? Bool ?? true
+        let keepFramesOnMouseMovement = defaults.object(forKey: "keepFramesOnMouseMovement") as? Bool ?? false
         let enableCustomPatternWindowRedaction = defaults.object(forKey: "enableCustomPatternWindowRedaction") as? Bool ?? true
 
         // Parse excluded apps from settings (stored as JSON array of ExcludedAppInfo)
@@ -1134,17 +1145,30 @@ extension CaptureConfig {
 
         // Capture on window change - instantly capture when switching apps/windows
         let captureOnWindowChange = defaults.object(forKey: "captureOnWindowChange") as? Bool ?? true
-        let captureOnMouseClick = defaults.object(forKey: "captureOnMouseClick") as? Bool ?? false
+        // Click capture is on by default; it stays inactive until Input Monitoring is granted.
+        let captureOnMouseClick = defaults.object(forKey: "captureOnMouseClick") as? Bool ?? true
+        let schedulingMode = CaptureSchedulingMode.resolved(
+            storedMode: defaults.string(forKey: CaptureSchedulingMode.preferenceKey),
+            captureIntervalSeconds: defaults.object(forKey: "captureIntervalSeconds") as? Double
+        )
+        let pixelDensity = defaults.string(forKey: CapturePixelDensity.preferenceKey)
+            .flatMap(CapturePixelDensity.init(rawValue:)) ?? .nominal
+        let maxResolution = Resolution.capturePreference(defaults.string(forKey: "captureResolution"))
 
         // Multi-display recording - opt-in via settings
         let recordAllDisplays = defaults.object(forKey: "recordAllDisplays") as? Bool ?? false
+        let captureOnTypingPause = defaults.object(forKey: CaptureTriggerPreferences.typingPauseKey) as? Bool ?? true
+        let captureOnScrollSettle = defaults.object(forKey: CaptureTriggerPreferences.scrollSettleKey) as? Bool ?? true
+        let captureOnClipboardChange = defaults.object(forKey: CaptureTriggerPreferences.clipboardChangeKey) as? Bool ?? true
+        let heartbeatIntervalSeconds = (defaults.object(forKey: CaptureTriggerPreferences.heartbeatSecondsKey) as? NSNumber)?
+            .doubleValue
 
         return CaptureConfig(
             captureIntervalSeconds: captureIntervalSeconds,
             adaptiveCaptureEnabled: deleteDuplicateFrames, // Controlled by "Delete duplicate frames" setting
             deduplicationThreshold: deduplicationThreshold, // Controlled by "Similarity threshold" slider in settings
             keepFramesOnMouseMovement: keepFramesOnMouseMovement,
-            maxResolution: .uhd4K,
+            maxResolution: maxResolution,
             excludedAppBundleIDs: excludedBundleIDs,
             excludePrivateWindows: excludePrivateWindows,
             showCursor: showCursor,
@@ -1152,7 +1176,13 @@ extension CaptureConfig {
             redactBrowserURLPatterns: redactBrowserURLPatterns,
             captureOnWindowChange: captureOnWindowChange,
             recordAllDisplays: recordAllDisplays,
-            captureOnMouseClick: captureOnMouseClick
+            captureOnMouseClick: captureOnMouseClick,
+            schedulingMode: schedulingMode,
+            pixelDensity: pixelDensity,
+            captureOnTypingPause: captureOnTypingPause,
+            captureOnScrollSettle: captureOnScrollSettle,
+            captureOnClipboardChange: captureOnClipboardChange,
+            heartbeatIntervalSeconds: heartbeatIntervalSeconds
         )
     }
 
@@ -1170,7 +1200,10 @@ extension ProcessingConfig {
         ProcessingConfig(
             accessibilityEnabled: true,  // Correct OCR using saved capture-time references only
             ocrAccuracyLevel: .accurate,
-            recognitionLanguages: ["en-US"],
+            recognitionLanguages: ProcessingConfig.resolvedRecognitionLanguages(
+                stored: (UserDefaults(suiteName: AppPaths.settingsSuiteName) ?? .standard)
+                    .string(forKey: ProcessingConfig.recognitionLanguagesPreferenceKey)
+            ),
             minimumConfidence: 0.5
         )
     }

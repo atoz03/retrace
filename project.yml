@@ -1,4 +1,10 @@
 name: Retrace
+# Build profile: lean by default. The full profile (RETRACE_PROFILE_FULL=YES when generating, as
+# scripts/create-release.sh sets for RETRACE_PROFILE=full) adds the semantic search embedding helper and the
+# reranker runtime. XcodeGen merges the included file into this one, appending to lists.
+include:
+  - path: project.full.yml
+    enable: ${RETRACE_PROFILE_FULL}
 options:
   bundleIdPrefix: io.retrace
   deploymentTarget:
@@ -19,9 +25,11 @@ settings:
     Release:
       SWIFT_COMPILATION_MODE: wholemodule
       STRIP_INSTALLED_PRODUCT: YES
-      STRIP_STYLE: debugging
+      # Frameworks keep the global symbols that other images link against; executables strip everything
+      # (STRIP_STYLE all in their targets). Symbols stay available for crash reports through the dSYMs.
+      STRIP_STYLE: non-global
       COPY_PHASE_STRIP: NO
-      STRIP_SWIFT_SYMBOLS: NO
+      STRIP_SWIFT_SYMBOLS: YES
       DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
       OTHER_SWIFT_FLAGS: '$(inherited) -file-prefix-map "$(SRCROOT)=/usr/src/retrace"'
       OTHER_CFLAGS: '$(inherited) -ffile-prefix-map="$(SRCROOT)=/usr/src/retrace"'
@@ -51,12 +59,6 @@ targets:
         buildPhase: resources
     dependencies:
       - target: RetraceCrashRecoveryHelper
-        embed: true
-        codeSign: true
-        copy:
-          destination: wrapper
-          subpath: Contents/Library/Helpers
-      - target: RetraceEmbeddingHelper
         embed: true
         codeSign: true
         copy:
@@ -95,6 +97,9 @@ targets:
         CODE_SIGNING_ALLOWED: YES
         ENABLE_HARDENED_RUNTIME: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      configs:
+        Release:
+          STRIP_STYLE: all
 
   RetraceCrashRecoveryHelper:
     type: tool
@@ -114,38 +119,9 @@ targets:
         DEVELOPMENT_TEAM: 5X5W7C3L9D
         CODE_SIGNING_REQUIRED: YES
         CODE_SIGNING_ALLOWED: YES
-
-  # Semantic search's embedding model, as a child process. Links the llama.cpp static library that
-  # scripts/build_llama_embedding.sh builds into Vendors/llamacpp (run it before generating the project).
-  RetraceEmbeddingHelper:
-    type: tool
-    platform: macOS
-    sources:
-      - path: Sources/RetraceEmbeddingHelper
-    # Without the library the build would stop at an obscure "llama.h not found" or linker error: say what to do instead.
-    preBuildScripts:
-      - name: Check llama.cpp is built
-        basedOnDependencyAnalysis: false
-        script: |
-          if [ ! -f "${SRCROOT}/Vendors/llamacpp/lib/libllamacpp.a" ]; then
-            echo "error: Vendors/llamacpp/lib/libllamacpp.a is missing: run scripts/build_llama_embedding.sh, then build again"
-            exit 1
-          fi
-    settings:
-      base:
-        PRODUCT_NAME: RetraceEmbeddingHelper
-        GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: io.retrace.app.embeddinghelper
-        SKIP_INSTALL: YES
-        SWIFT_INCLUDE_PATHS: "$(SRCROOT)/Sources/CLlamaEmbedding"
-        LIBRARY_SEARCH_PATHS: "$(SRCROOT)/Vendors/llamacpp/lib"
-        OTHER_LDFLAGS: "-lllamacpp -lc++ -framework Accelerate -framework Metal -framework MetalKit"
-        CODE_SIGN_STYLE: Manual
-        CODE_SIGN_IDENTITY: "Developer ID Application"
-        DEVELOPMENT_TEAM: 5X5W7C3L9D
-        CODE_SIGNING_REQUIRED: YES
-        CODE_SIGNING_ALLOWED: YES
-        ENABLE_HARDENED_RUNTIME: YES
+      configs:
+        Release:
+          STRIP_STYLE: all
 
   RetraceCLI:
     type: tool
@@ -168,6 +144,9 @@ targets:
         CODE_SIGNING_REQUIRED: YES
         CODE_SIGNING_ALLOWED: YES
         ENABLE_HARDENED_RUNTIME: YES
+      configs:
+        Release:
+          STRIP_STYLE: all
 
   CrashRecoverySupport:
     type: framework
@@ -289,8 +268,8 @@ targets:
           - README.md
           - AGENTS.md
           - PROGRESS.md
-      - path: Search/Reranker
-        type: folder
+      # The pinned reranker model identity. The full profile adds the rest of Search/Reranker and the runtime.
+      - path: Search/Reranker/identity.json
         buildPhase: resources
     dependencies:
       - target: Shared

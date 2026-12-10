@@ -7,6 +7,8 @@ enum CapturePerformanceStage: CaseIterable, Sendable {
     case total, metadata, browserURL, urlAccessibility, urlFallback, callObservation
     case sourceSnapshots, screenshot, ocrGeometry, accessibilitySnapshot, privacy
     case faceDetection, faceRender, materialize, deduplication, queueDelay
+    /// Resampling a native capture to the stored density or maximum resolution.
+    case resize
 }
 
 enum CapturePerformanceCounter: Sendable {
@@ -15,6 +17,10 @@ enum CapturePerformanceCounter: Sendable {
     case isolatedSources, desktopFallbacks, fullWindowFallbacks
     case callActive, callEnded, callUnknownAccessibility, callUnknownWindow, callUnknownIncomplete, callUnknownControls
     case pixelReused, kept, deduplicated, intervalTrigger, clickTrigger, windowTrigger
+    /// Typing-pause, scroll-settle and clipboard captures (event-driven mode).
+    case inputTrigger
+    /// Exact repeats skipped before BGRA conversion.
+    case fastSkipped
 }
 
 struct CapturePerformanceSample: Sendable {
@@ -105,13 +111,13 @@ struct CapturePerformanceDiagnostics {
 
         var messages: [PrivacyLogMessage] {
             if pipeline {
-                return ["[CapturePerf] pipeline slow=\(isSlow) frames=\(frames) window_s=\(windowSeconds.rounded()) suppressed=\(suppressedSlowFrames) cycle_p95_ms=\(p95(.total)) queue_p95_ms=\(p95(.queueDelay)) pixels_p95_ms=\(p95(.materialize)) handling_p95_ms=\(p95(.deduplication)) reused=\(count(.pixelReused)) kept=\(count(.kept)) not_kept=\(count(.deduplicated)) dropped=\(count(.dropped)) interval=\(count(.intervalTrigger)) click=\(count(.clickTrigger)) window_change=\(count(.windowTrigger))"]
+                return ["[CapturePerf] pipeline slow=\(isSlow) frames=\(frames) window_s=\(windowSeconds.rounded()) suppressed=\(suppressedSlowFrames) cycle_p95_ms=\(p95(.total)) queue_p95_ms=\(p95(.queueDelay)) pixels_p95_ms=\(p95(.materialize)) handling_p95_ms=\(p95(.deduplication)) reused=\(count(.pixelReused)) kept=\(count(.kept)) not_kept=\(count(.deduplicated)) dropped=\(count(.dropped)) interval=\(count(.intervalTrigger)) click=\(count(.clickTrigger)) window_change=\(count(.windowTrigger)) input=\(count(.inputTrigger)) fast_skipped=\(count(.fastSkipped))"]
             }
             if isSlow {
                 return ["[CapturePerf] slow total_ms=\(p95(.total)) metadata_ms=\(p95(.metadata)) url_ms=\(p95(.browserURL)) url_ax_ms=\(p95(.urlAccessibility)) url_fallback_ms=\(p95(.urlFallback)) controls_ms=\(p95(.callObservation)) sources_ms=\(p95(.sourceSnapshots)) screenshot_ms=\(p95(.screenshot)) ax_snapshot_ms=\(p95(.accessibilitySnapshot)) privacy_ms=\(p95(.privacy)) detect_ms=\(p95(.faceDetection)) render_ms=\(p95(.faceRender)) url_calls=\(count(.urlLookups)) scan_windows=\(count(.faceWindows)) bypassed=\(count(.consentBypassed)) dropped=\(count(.dropped)) suppressed=\(suppressedSlowFrames) width=\(width) height=\(height)"]
             }
             return [
-                "[CapturePerf] summary frames=\(frames) window_s=\(windowSeconds.rounded()) completed=\(count(.completed)) dropped=\(count(.dropped)) sample_n=\(timings[.total]?.sampleCount ?? 0) total_p50_ms=\((timings[.total]?.p50Ms ?? 0).rounded()) total_p95_ms=\(p95(.total)) total_max_ms=\((timings[.total]?.maxMs ?? 0).rounded()) metadata_p95_ms=\(p95(.metadata)) sources_p95_ms=\(p95(.sourceSnapshots)) screenshot_p95_ms=\(p95(.screenshot)) geometry_p95_ms=\(p95(.ocrGeometry)) ax_snapshot_p95_ms=\(p95(.accessibilitySnapshot)) privacy_p95_ms=\(p95(.privacy)) width=\(width) height=\(height)",
+                "[CapturePerf] summary frames=\(frames) window_s=\(windowSeconds.rounded()) completed=\(count(.completed)) dropped=\(count(.dropped)) sample_n=\(timings[.total]?.sampleCount ?? 0) total_p50_ms=\((timings[.total]?.p50Ms ?? 0).rounded()) total_p95_ms=\(p95(.total)) total_max_ms=\((timings[.total]?.maxMs ?? 0).rounded()) metadata_p95_ms=\(p95(.metadata)) sources_p95_ms=\(p95(.sourceSnapshots)) screenshot_p95_ms=\(p95(.screenshot)) geometry_p95_ms=\(p95(.ocrGeometry)) ax_snapshot_p95_ms=\(p95(.accessibilitySnapshot)) privacy_p95_ms=\(p95(.privacy)) resize_p95_ms=\(p95(.resize)) width=\(width) height=\(height)",
                 "[CapturePerf] metadata url_calls=\(count(.urlLookups)) url_cache_hits=\(count(.urlCacheHits)) url_unavailable=\(count(.urlUnavailable)) url_p95_ms=\(p95(.browserURL)) url_ax_p95_ms=\(p95(.urlAccessibility)) url_fallback_p95_ms=\(p95(.urlFallback)) controls_p95_ms=\(p95(.callObservation)) active=\(count(.callActive)) ended=\(count(.callEnded)) unknown_accessibility=\(count(.callUnknownAccessibility)) unknown_window=\(count(.callUnknownWindow)) unknown_incomplete=\(count(.callUnknownIncomplete)) unknown_controls=\(count(.callUnknownControls))",
                 "[CapturePerf] faces tracked_window_observations=\(count(.trackedWindows)) visible_window_observations=\(count(.visibleWindows)) conference_window_observations=\(count(.conferenceWindows)) bypassed=\(count(.consentBypassed)) scan_windows=\(count(.faceWindows)) faces=\(count(.faces)) isolated_sources=\(count(.isolatedSources)) desktop_sources=\(count(.desktopFallbacks)) full_window_fallbacks=\(count(.fullWindowFallbacks)) detect_p95_ms=\(p95(.faceDetection)) render_p95_ms=\(p95(.faceRender))"
             ]

@@ -15,6 +15,7 @@ extension SettingsView {
     var advancedSettings: some View {
         VStack(alignment: .leading, spacing: 20) {
             semanticSearchCard
+            aiAgentsCard
             multiMonitorRecordingCard
             cacheCard
             timelineCard

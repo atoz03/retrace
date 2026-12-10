@@ -25,8 +25,17 @@ public struct FullscreenFrameView: View {
                 // Background
                 Color.black
 
+                // Still file (hybrid and eventStills storage)
+                if let videoInfo = displayedVideoInfo, videoInfo.isStillBacked {
+                    StillFrameImageView(videoInfo: videoInfo)
+                        .frame(
+                            maxWidth: geometry.size.width,
+                            maxHeight: geometry.size.height - 100
+                        )
+                        .opacity(imageOpacity)
+                }
                 // Video frame (for Rewind data)
-                if let videoInfo = displayedVideoInfo {
+                else if let videoInfo = displayedVideoInfo {
                     VideoFrameView(videoInfo: videoInfo)
                         .frame(
                             maxWidth: geometry.size.width,

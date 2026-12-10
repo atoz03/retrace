@@ -23,6 +23,21 @@ public protocol ProcessingProtocol: Actor {
     /// Extract text using only Accessibility API
     func extractTextViaAccessibility() async throws -> [TextRegion]
 
+    /// Text for a frame from its saved accessibility reference alone, when that
+    /// reference can replace OCR for every window in the frame. `frame` carries
+    /// metadata, dimensions and the snapshot; its pixels may be empty. nil means the
+    /// frame needs its pixels and `extractText(from:)`.
+    func extractTextWithoutPixels(from frame: CapturedFrame) async -> ExtractedText?
+
+    /// Like `extractText(from:)`, but every window is read with OCR, so every
+    /// region's geometry comes from the pixels (keyword redaction burns boxes at
+    /// those bounds). The saved reference may still correct OCR text.
+    func extractTextWithOCRGeometry(from frame: CapturedFrame) async throws -> ExtractedText
+
+    /// How many frames so far re-measured an app's accessibility text quality
+    /// against OCR. Count only, for metrics.
+    func accessibilityQualitySampleCount() async -> Int
+
     // MARK: - Configuration
 
     /// Update processing configuration
@@ -30,6 +45,14 @@ public protocol ProcessingProtocol: Actor {
 
     /// Get current configuration
     func getConfig() async -> ProcessingConfig
+}
+
+public extension ProcessingProtocol {
+    func extractTextWithoutPixels(from frame: CapturedFrame) async -> ExtractedText? { nil }
+    func accessibilityQualitySampleCount() async -> Int { 0 }
+    func extractTextWithOCRGeometry(from frame: CapturedFrame) async throws -> ExtractedText {
+        try await extractText(from: frame)
+    }
 }
 
 // MARK: - OCR Protocol

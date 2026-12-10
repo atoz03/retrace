@@ -98,10 +98,12 @@ enum Schema {
     /// Use memory for temp tables (faster)
     static let setTempStoreMemory = "PRAGMA temp_store=MEMORY;"
 
-    /// 64MB cache (was 2MB in Rewind)
-    static let setCacheSize = "PRAGMA cache_size=-64000;"
+    /// 16MB page cache per connection (was 2MB in Rewind, 64MB before the lean build)
+    static let setCacheSize = "PRAGMA cache_size=-16000;"
 
-    /// Auto vacuum to prevent fragmentation (was OFF in Rewind)
+    /// Incremental auto-vacuum, so space freed by bulk deletes can be returned with `PRAGMA incremental_vacuum`
+    /// instead of a full VACUUM (was OFF in Rewind). It only takes effect on a database that has no tables
+    /// yet; an existing database switches to it on its next full VACUUM.
     static let setAutoVacuum = "PRAGMA auto_vacuum=INCREMENTAL;"
 
     /// Checkpoint WAL every ~4MB (1000 pages × 4KB)
@@ -110,6 +112,7 @@ enum Schema {
     /// All pragmas to run on database initialization
     static var initializationPragmas: [String] {
         [
+            setAutoVacuum,
             enableWAL,
             setSynchronousNormal,
             enableForeignKeys,
@@ -119,7 +122,7 @@ enum Schema {
         ]
     }
 
-    // Note: auto_vacuum must be set BEFORE creating tables, so it's handled in migration
+    // Note: auto_vacuum must be set BEFORE creating tables, so it comes first in the list above
 
     // ┌─────────────────────────────────────────────────────────────────────────┐
     // │                         SCHEMA MIGRATIONS                               │

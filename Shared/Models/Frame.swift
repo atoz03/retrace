@@ -26,11 +26,31 @@ public struct FrameID: Hashable, Codable, Sendable, Identifiable {
 
 // MARK: - Frame Metadata
 
-/// Coarse-grained reason a frame capture was triggered.
-public enum FrameCaptureTrigger: String, Codable, Sendable, Equatable {
+/// Coarse-grained reason a frame capture was triggered. Stored as TEXT in
+/// `frame.capture_trigger`; values written by earlier versions stay decodable.
+public enum FrameCaptureTrigger: String, Codable, Sendable, Equatable, CaseIterable {
+    /// Legacy: any window change before event-driven triggers were split.
     case window
+    /// Fixed-interval timer capture (explicit timer mode or a custom interval).
     case interval
+    /// Legacy: left mouse click before event-driven triggers were split.
     case mouse
+    /// The frontmost application changed.
+    case appSwitch = "app_switch"
+    /// The focused window of the frontmost application changed or moved.
+    case windowFocus = "window_focus"
+    /// The focused window's title changed.
+    case title
+    /// A mouse click settled.
+    case click
+    /// Typing paused (key presses stopped; no key content is observed).
+    case typingPause = "typing_pause"
+    /// Scrolling settled.
+    case scrollSettle = "scroll_settle"
+    /// The general pasteboard's change count advanced (contents are never read).
+    case clipboard
+    /// Adaptive keep-alive capture while no other trigger fired.
+    case heartbeat
 }
 
 /// Metadata associated with a captured frame
@@ -104,7 +124,10 @@ public struct FrameMetadata: Codable, Sendable, Equatable {
             windowName: try values.decodeIfPresent(String.self, forKey: .windowName),
             browserURL: try values.decodeIfPresent(String.self, forKey: .browserURL),
             redactionReason: try values.decodeIfPresent(String.self, forKey: .redactionReason),
-            captureTrigger: try values.decodeIfPresent(FrameCaptureTrigger.self, forKey: .captureTrigger),
+            // Unknown values (written by a newer version) decode as nil, not an error.
+            captureTrigger: (try? values.decodeIfPresent(String.self, forKey: .captureTrigger))
+                .flatMap { $0 }
+                .flatMap(FrameCaptureTrigger.init(rawValue:)),
             displayID: try values.decodeIfPresent(UInt32.self, forKey: .displayID) ?? 0,
             mousePosition: try values.decodeIfPresent(CGPoint.self, forKey: .mousePosition),
             ocrRegions: try values.decodeIfPresent([CGRect].self, forKey: .ocrRegions),
@@ -130,6 +153,22 @@ public struct CapturedFrameJournalReceipt: Sendable {
     }
 }
 
+/// Higher-density BGRA pixels of the same privacy-filtered frame, kept in memory
+/// for OCR only. Never journaled, encoded or persisted.
+public struct CapturedOCRImage: Sendable {
+    public let imageData: Data
+    public let width: Int
+    public let height: Int
+    public let bytesPerRow: Int
+
+    public init(imageData: Data, width: Int, height: Int, bytesPerRow: Int) {
+        self.imageData = imageData
+        self.width = width
+        self.height = height
+        self.bytesPerRow = bytesPerRow
+    }
+}
+
 /// A captured frame with raw pixels; database identity is assigned on insertion.
 public struct CapturedFrame: Sendable {
     public let timestamp: Date
@@ -140,6 +179,9 @@ public struct CapturedFrame: Sendable {
     public let metadata: FrameMetadata
     public let accessibilitySnapshot: AccessibilitySnapshot?
     public let journalReceipt: CapturedFrameJournalReceipt?
+    /// Optional higher-density copy for OCR of apps whose text must come from
+    /// OCR. Geometry matches `imageData` up to a uniform scale.
+    public let ocrImage: CapturedOCRImage?
 
     public init(
         timestamp: Date = Date(),
@@ -149,7 +191,8 @@ public struct CapturedFrame: Sendable {
         bytesPerRow: Int,
         metadata: FrameMetadata = .empty,
         accessibilitySnapshot: AccessibilitySnapshot? = nil,
-        journalReceipt: CapturedFrameJournalReceipt? = nil
+        journalReceipt: CapturedFrameJournalReceipt? = nil,
+        ocrImage: CapturedOCRImage? = nil
     ) {
         self.timestamp = timestamp
         self.imageData = imageData
@@ -159,6 +202,7 @@ public struct CapturedFrame: Sendable {
         self.metadata = metadata
         self.accessibilitySnapshot = accessibilitySnapshot
         self.journalReceipt = journalReceipt
+        self.ocrImage = ocrImage
     }
 }
 
@@ -179,6 +223,24 @@ public struct AppSegmentID: Hashable, Codable, Sendable {
     }
 
     public var stringValue: String { String(value) }
+}
+
+// MARK: - Frame Media Kind
+
+/// Where a frame's pixels live (`frame.mediaKind`).
+public enum FrameMediaKind: String, Codable, Sendable, CaseIterable {
+    /// A frame of an encoded video segment (`frame.videoId`, `frame.videoFrameIndex`). Rows written before
+    /// the column existed are video frames.
+    case video
+    /// A single HEIC image (`frame.stillPath`, relative to the storage root).
+    case still
+    /// No pixels: a text-only recording, or pixels that expired or were purged. Text and search entries stay.
+    case none
+
+    /// The stored column value; missing or unknown values mean `video`.
+    public init(storedValue: String?) {
+        self = storedValue.flatMap(FrameMediaKind.init(rawValue:)) ?? .video
+    }
 }
 
 // MARK: - Frame Reference
@@ -205,6 +267,12 @@ public struct FrameReference: Codable, Sendable, Equatable, Identifiable {
     public let metadata: FrameMetadata
     public let source: FrameSource
 
+    /// Where the frame's pixels live.
+    public let mediaKind: FrameMediaKind
+
+    /// The HEIC file of a still-backed frame, relative to the storage root (`stills/YYYY-MM-DD/<id>.heic`).
+    public let stillPath: String?
+
     public init(
         id: FrameID,
         timestamp: Date,
@@ -213,7 +281,9 @@ public struct FrameReference: Codable, Sendable, Equatable, Identifiable {
         frameIndexInSegment: Int,
         encodedAt: Date? = nil,
         metadata: FrameMetadata,
-        source: FrameSource = .native
+        source: FrameSource = .native,
+        mediaKind: FrameMediaKind = .video,
+        stillPath: String? = nil
     ) {
         self.id = id
         self.timestamp = timestamp
@@ -223,6 +293,36 @@ public struct FrameReference: Codable, Sendable, Equatable, Identifiable {
         self.encodedAt = encodedAt
         self.metadata = metadata
         self.source = source
+        self.mediaKind = mediaKind
+        self.stillPath = stillPath
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, timestamp, segmentID, videoID, frameIndexInSegment, encodedAt, metadata, source, mediaKind, stillPath
+    }
+
+    /// Payloads written before `mediaKind` existed decode as video frames.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(FrameID.self, forKey: .id)
+        timestamp = try container.decode(Date.self, forKey: .timestamp)
+        segmentID = try container.decode(AppSegmentID.self, forKey: .segmentID)
+        videoID = try container.decode(VideoSegmentID.self, forKey: .videoID)
+        frameIndexInSegment = try container.decode(Int.self, forKey: .frameIndexInSegment)
+        encodedAt = try container.decodeIfPresent(Date.self, forKey: .encodedAt)
+        metadata = try container.decode(FrameMetadata.self, forKey: .metadata)
+        source = try container.decode(FrameSource.self, forKey: .source)
+        mediaKind = try container.decodeIfPresent(FrameMediaKind.self, forKey: .mediaKind) ?? .video
+        stillPath = try container.decodeIfPresent(String.self, forKey: .stillPath)
+    }
+
+    /// The same frame with its pixels in a still file.
+    public func withStill(path: String) -> FrameReference {
+        FrameReference(
+            id: id, timestamp: timestamp, segmentID: segmentID, videoID: videoID,
+            frameIndexInSegment: frameIndexInSegment, encodedAt: encodedAt, metadata: metadata,
+            source: source, mediaKind: .still, stillPath: path
+        )
     }
 
     /// Whether this frame has been encoded to a video chunk
@@ -401,6 +501,18 @@ public struct FrameVideoInfo: Sendable, Equatable, Codable {
         videoReencodedAt != nil
     }
 
+    /// Where the pixels live. For `.still`, `videoPath` is the absolute HEIC path and `frameIndex` is 0.
+    public let mediaKind: FrameMediaKind
+
+    /// The HEIC file of a still-backed frame, relative to the storage root.
+    public let stillPath: String?
+
+    /// The pixels are a frame of a video file (AVFoundation can play or decode `videoPath`).
+    public var isVideoBacked: Bool { mediaKind == .video }
+
+    /// The pixels are a single HEIC image at `videoPath`, decoded with ImageIO.
+    public var isStillBacked: Bool { mediaKind == .still }
+
     public init(
         videoPath: String,
         frameIndex: Int,
@@ -410,7 +522,9 @@ public struct FrameVideoInfo: Sendable, Equatable, Codable {
         isVideoFinalized: Bool = true,
         videoReencodedAt: Date? = nil,
         fileSizeBytes: Int64? = nil,
-        frameCount: Int? = nil
+        frameCount: Int? = nil,
+        mediaKind: FrameMediaKind = .video,
+        stillPath: String? = nil
     ) {
         self.videoPath = videoPath
         self.frameIndex = frameIndex
@@ -421,6 +535,47 @@ public struct FrameVideoInfo: Sendable, Equatable, Codable {
         self.videoReencodedAt = videoReencodedAt
         self.fileSizeBytes = fileSizeBytes
         self.frameCount = frameCount
+        self.mediaKind = mediaKind
+        self.stillPath = stillPath
+    }
+
+    /// Video info for a still-backed frame: `videoPath` is the absolute HEIC path under `storageRoot`.
+    public static func still(
+        relativePath: String,
+        storageRoot: String,
+        fileSizeBytes: Int64? = nil
+    ) -> FrameVideoInfo {
+        FrameVideoInfo(
+            videoPath: StillFrameCodec.absolutePath(relativePath: relativePath, storageRoot: storageRoot),
+            frameIndex: 0,
+            frameRate: 30,
+            isVideoFinalized: true,
+            fileSizeBytes: fileSizeBytes,
+            frameCount: 1,
+            mediaKind: .still,
+            stillPath: relativePath
+        )
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case videoPath, frameIndex, frameRate, width, height, isVideoFinalized, videoReencodedAt,
+             fileSizeBytes, frameCount, mediaKind, stillPath
+    }
+
+    /// Payloads written before `mediaKind` existed decode as video frames.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        videoPath = try container.decode(String.self, forKey: .videoPath)
+        frameIndex = try container.decode(Int.self, forKey: .frameIndex)
+        frameRate = try container.decode(Double.self, forKey: .frameRate)
+        width = try container.decodeIfPresent(Int.self, forKey: .width)
+        height = try container.decodeIfPresent(Int.self, forKey: .height)
+        isVideoFinalized = try container.decode(Bool.self, forKey: .isVideoFinalized)
+        videoReencodedAt = try container.decodeIfPresent(Date.self, forKey: .videoReencodedAt)
+        fileSizeBytes = try container.decodeIfPresent(Int64.self, forKey: .fileSizeBytes)
+        frameCount = try container.decodeIfPresent(Int.self, forKey: .frameCount)
+        mediaKind = try container.decodeIfPresent(FrameMediaKind.self, forKey: .mediaKind) ?? .video
+        stillPath = try container.decodeIfPresent(String.self, forKey: .stillPath)
     }
 }
 

@@ -109,7 +109,8 @@ actor MigrationRunner {
             V19_FrameEncodedAt(),
             V20_PartialProcessingStatusIndex(),
             V21_MultiDisplaySupport(),
-            V22_FrameEmbeddings()
+            V22_FrameEmbeddings(),
+            V23_FrameMediaKind()
         ]
     }
 

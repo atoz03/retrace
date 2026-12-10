@@ -8,10 +8,14 @@ protocol MouseClickTapSessionControlling: AnyObject, Sendable {
     func stop() async
 }
 
+/// Listen-only input timing tap for event-driven capture: mouse button releases,
+/// key presses and scroll events. It forwards only the event kind; it never reads
+/// key codes, characters, modifiers, pointer positions or scroll deltas, and it
+/// never stores events. Needs Input Monitoring (listen-event) access.
 actor MouseClickMonitor {
     struct Dependencies {
         let hasListenEventAccess: @Sendable () -> Bool
-        let makeSession: @Sendable (@escaping @Sendable () -> Void) -> any MouseClickTapSessionControlling
+        let makeSession: @Sendable (@escaping @Sendable (CaptureInputEvent) -> Void) -> any MouseClickTapSessionControlling
     }
 
     private var activeSession: (any MouseClickTapSessionControlling)?
@@ -20,14 +24,14 @@ actor MouseClickMonitor {
     private var isMonitoring = false
     private let dependencies: Dependencies
 
-    nonisolated(unsafe) var onLeftMouseUp: (@Sendable () async -> Void)?
+    nonisolated(unsafe) var onInputEvent: (@Sendable (CaptureInputEvent) async -> Void)?
 
     init(dependencies: Dependencies = .live) {
         self.dependencies = dependencies
     }
 
-    func setOnLeftMouseUp(_ callback: (@Sendable () async -> Void)?) {
-        onLeftMouseUp = callback
+    func setOnInputEvent(_ callback: (@Sendable (CaptureInputEvent) async -> Void)?) {
+        onInputEvent = callback
     }
 
     func startMonitoring() async -> Bool {
@@ -42,16 +46,16 @@ actor MouseClickMonitor {
 
         guard dependencies.hasListenEventAccess() else {
             Log.warning(
-                "[MouseClickMonitor] Listen-event access unavailable; mouse click capture disabled",
+                "[MouseClickMonitor] Listen-event access unavailable; input-event capture disabled",
                 category: .capture
             )
             return false
         }
 
         isMonitoring = true
-        let session = dependencies.makeSession { [weak self] in
+        let session = dependencies.makeSession { [weak self] event in
             Task {
-                await self?.notifyLeftMouseUp()
+                await self?.notifyInputEvent(event)
             }
         }
         pendingSession = session
@@ -102,24 +106,24 @@ actor MouseClickMonitor {
         activeSession = session
     }
 
-    private func notifyLeftMouseUp() async {
+    private func notifyInputEvent(_ event: CaptureInputEvent) async {
         guard isMonitoring else { return }
-        guard let onLeftMouseUp else { return }
-        await onLeftMouseUp()
+        guard let onInputEvent else { return }
+        await onInputEvent(event)
     }
 }
 
 extension MouseClickMonitor.Dependencies {
     static let live = Self(
         hasListenEventAccess: { CGPreflightListenEventAccess() },
-        makeSession: { onLeftMouseUp in
-            MouseClickTapSession(onLeftMouseUp: onLeftMouseUp)
+        makeSession: { onInputEvent in
+            MouseClickTapSession(onInputEvent: onInputEvent)
         }
     )
 }
 
 private final class MouseClickTapSession: MouseClickTapSessionControlling, @unchecked Sendable {
-    private let onLeftMouseUp: @Sendable () -> Void
+    private let onInputEvent: @Sendable (CaptureInputEvent) -> Void
     private let stateLock = NSLock()
 
     private var eventTap: CFMachPort?
@@ -130,8 +134,8 @@ private final class MouseClickTapSession: MouseClickTapSessionControlling, @unch
     private var isStopped = false
     private var hasStarted = false
 
-    init(onLeftMouseUp: @escaping @Sendable () -> Void) {
-        self.onLeftMouseUp = onLeftMouseUp
+    init(onInputEvent: @escaping @Sendable (CaptureInputEvent) -> Void) {
+        self.onInputEvent = onInputEvent
     }
 
     func start() async -> Bool {
@@ -202,7 +206,10 @@ private final class MouseClickTapSession: MouseClickTapSessionControlling, @unch
     }
 
     private func runEventTapThread() {
-        let eventMask = CGEventMask(1) << CGEventType.leftMouseUp.rawValue
+        let eventMask = (CGEventMask(1) << CGEventType.leftMouseUp.rawValue)
+            | (CGEventMask(1) << CGEventType.rightMouseUp.rawValue)
+            | (CGEventMask(1) << CGEventType.keyDown.rawValue)
+            | (CGEventMask(1) << CGEventType.scrollWheel.rawValue)
         let sessionPointer = Unmanaged.passUnretained(self).toOpaque()
 
         guard let eventTap = CGEvent.tapCreate(
@@ -253,7 +260,7 @@ private final class MouseClickTapSession: MouseClickTapSessionControlling, @unch
         CFRunLoopAddSource(runLoop, runLoopSource, .commonModes)
         CGEvent.tapEnable(tap: eventTap, enable: true)
 
-        Log.info("[MouseClickMonitor] Mouse click event tap started", category: .capture)
+        Log.info("[MouseClickMonitor] Input timing event tap started", category: .capture)
 
         CFRunLoopRun()
         resetSessionStateAfterThreadExit(runLoop: runLoop)
@@ -319,11 +326,17 @@ private final class MouseClickTapSession: MouseClickTapSessionControlling, @unch
             return Unmanaged.passUnretained(event)
         }
 
-        guard type == .leftMouseUp else {
-            return Unmanaged.passUnretained(event)
+        // Only the event type is inspected; the event's fields are never read.
+        switch type {
+        case .leftMouseUp, .rightMouseUp:
+            onInputEvent(.click)
+        case .keyDown:
+            onInputEvent(.keyDown)
+        case .scrollWheel:
+            onInputEvent(.scroll)
+        default:
+            break
         }
-
-        onLeftMouseUp()
         return Unmanaged.passUnretained(event)
     }
 

@@ -195,89 +195,8 @@ extension SettingsView {
         min(max(videoQuality, 0.0), 1.0)
     }
 
-    private static func effectiveEncoderVideoQuality(for videoQuality: Double) -> Double {
-        interpolateVideoQuality(
-            normalizedVideoQuality(videoQuality),
-            points: [
-                (quality: 0.00, bpppf: 0.00),
-                (quality: 0.40, bpppf: 0.3469026324777675),
-                (quality: 0.70, bpppf: 0.55),
-                (quality: 1.00, bpppf: 1.00),
-            ]
-        )
-    }
+    // MARK: - Storage estimate
 
-    private static func baseScreenContentBitsPerPixelPerFrame(for videoQuality: Double) -> Double {
-        let encoderQuality = effectiveEncoderVideoQuality(for: videoQuality)
-        return interpolateVideoQuality(
-            encoderQuality,
-            points: [
-                (quality: 0.00, bpppf: 0.018),
-                (quality: 0.25, bpppf: 0.032),
-                (quality: 0.50, bpppf: 0.055),
-                (quality: 0.75, bpppf: 0.070),
-                (quality: 1.00, bpppf: 0.085),
-            ]
-        )
-    }
-
-    /// Estimate storage impact using observed bitrate tiers normalized to the
-    /// 50% quality baseline used by the default 2s capture estimate.
-    /// 40% ≈ 7.29 Mbps, 50% ≈ 8.61 Mbps, 70% ≈ 11.31 Mbps,
-    /// 80% ≈ 13.00 Mbps, 100% ≈ 65.75 Mbps.
-    /// 90% ≈ 14.48 Mbps, 100% ≈ 65.75 Mbps.
-    /// 95% ≈ 15.31 Mbps, 100% ≈ 65.75 Mbps.
-    private static func videoQualityMultiplier(for videoQuality: Double) -> Double {
-        interpolateVideoQuality(
-            normalizedVideoQuality(videoQuality),
-            points: [
-                (quality: 0.00, bpppf: 3.207 / 8.61),
-                (quality: 0.40, bpppf: 7.29 / 8.61),
-                (quality: 0.50, bpppf: 1.00),
-                (quality: 0.70, bpppf: 11.31 / 8.61),
-                (quality: 0.80, bpppf: 13.0 / 8.61),
-                (quality: 0.90, bpppf: 14.48 / 8.61),
-                (quality: 0.95, bpppf: 15.31 / 8.61),
-                (quality: 1.00, bpppf: 65.75 / 8.61),
-            ]
-        )
-    }
-
-    private static func interpolateVideoQuality(
-        _ videoQuality: Double,
-        points: [(quality: Double, bpppf: Double)]
-    ) -> Double {
-        guard let firstPoint = points.first else { return 0.0 }
-        guard let lastPoint = points.last else { return firstPoint.bpppf }
-
-        if videoQuality <= firstPoint.quality {
-            return firstPoint.bpppf
-        }
-
-        for index in 0..<(points.count - 1) {
-            let lower = points[index]
-            let upper = points[index + 1]
-            guard videoQuality <= upper.quality else { continue }
-
-            let span = upper.quality - lower.quality
-            guard span > 0 else { return upper.bpppf }
-            let t = (videoQuality - lower.quality) / span
-            return lower.bpppf + t * (upper.bpppf - lower.bpppf)
-        }
-
-        return lastPoint.bpppf
-    }
-
-    /// Calculate storage multiplier based on capture interval
-    /// Reference: 2 seconds = 1.0x multiplier (baseline)
-    /// Longer intervals = less storage (linear relationship)
-    private static func captureIntervalMultiplier(for captureIntervalSeconds: Double) -> Double {
-        guard captureIntervalSeconds > 0 else { return 0 }
-        return 2.0 / captureIntervalSeconds
-    }
-
-    private static let intervalOnlyBaselineLowGBAtTwoSeconds = 8.0
-    private static let intervalOnlyBaselineHighGBAtTwoSeconds = 13.0
     static let deduplicationThresholdSliderStep = 0.0005
     private static let keepFramesOnMouseMovementStorageMultiplier = 1.15
 
@@ -329,20 +248,6 @@ extension SettingsView {
         (threshold: 1.0000, multiplier: 25_916.0 / deduplicationStorageMultiplierBaselineFrameCount),
     ]
 
-    // Observed trigger split across tracked provenance days after capture_trigger rollout.
-    // Window-change uses the observed low/high range from that split. Mouse-click keeps the
-    // same low-side estimate but uses a product-calibrated 6.5 GB/month upper bound.
-    private static let mouseClickEventShare = 0.6394960927384343
-    private static let windowChangeEventShare = 0.36050390726156567
-    private static let minimumIntervalCaptureShare = 0.50
-    private static let maximumIntervalCaptureShare = 0.75
-    private static let calibratedMouseClickHighGBAtTwoSeconds = 6.5
-
-    private static func storageOverheadMultiplier(intervalCaptureShare: Double) -> Double {
-        guard intervalCaptureShare > 0 else { return 0 }
-        return (1.0 - intervalCaptureShare) / intervalCaptureShare
-    }
-
     private static func deduplicationStorageMultiplier(for deduplicationThreshold: Double) -> Double {
         let normalizedThreshold = min(max(deduplicationThreshold, 0.98), 1.0)
         guard let firstPoint = deduplicationStorageMultiplierPoints.first else { return 1.0 }
@@ -366,31 +271,110 @@ extension SettingsView {
         return lastPoint.multiplier
     }
 
-    static func eventDrivenCaptureStorageHeuristicGB(
-        captureOnWindowChange: Bool,
-        captureOnMouseClick: Bool
-    ) -> (lowGB: Double, highGB: Double) {
-        let lowExtraMultiplier = storageOverheadMultiplier(
-            intervalCaptureShare: maximumIntervalCaptureShare
-        )
-        let highExtraMultiplier = storageOverheadMultiplier(
-            intervalCaptureShare: minimumIntervalCaptureShare
-        )
+    /// Inputs of the Settings storage estimate; defaults are the app's defaults.
+    struct CaptureStorageEstimateInput: Equatable {
+        var storageMode: StorageMode = .hybrid
+        var schedulingMode: CaptureSchedulingMode = .eventDriven
+        var captureIntervalSeconds: Double = 2
+        var captureOnWindowChange = true
+        var captureOnMouseClick = true
+        var captureOnTypingPause = true
+        var captureOnScrollSettle = true
+        var captureOnClipboardChange = true
+        var heartbeatSeconds: Double = CaptureTriggerPreferences.defaultHeartbeatSeconds
+        var pixelDensity: CapturePixelDensity = .nominal
+        var deduplicationThreshold: Double = CaptureConfig.defaultDeduplicationThreshold
+        var keepFramesOnMouseMovement = false
+        /// Days pixels are kept; 0 keeps them as long as the text.
+        var pixelRetentionDays: Int = StorageMode.defaultPixelRetentionDays
+        /// Days text is kept; 0 keeps it forever.
+        var textRetentionDays: Int = 0
+        /// Storage cap in GB; 0 turns it off.
+        var maxStorageGB: Double = 10
+    }
 
-        var lowGB = 0.0
-        var highGB = 0.0
+    // Planning assumptions, not measurements: active hours a day, and kept frames per active hour for each
+    // trigger after deduplication at the default threshold. The scheduler bounds them (typing pauses at most
+    // every 2 s, one clipboard check per click or key press, the heartbeat only while input is recent).
+    // Bytes per frame are measured: `StorageMode.estimatedPixelBytesPerFrame` (HEVCLegibilityTests).
+    static let estimateActiveHoursPerDay = 8.0
+    static let estimateHorizonDays = 30.0
+    /// Stored text per kept frame: OCR or accessibility text, its full-text index entry and region rows.
+    static let estimateTextBytesPerFrame = 4_000.0
+    /// Retina frames hold four times the pixels; compressed they take about three times the bytes.
+    static let estimateNativeDensityMultiplier = 3.0
+    static let estimateWindowChangeFramesPerHour: (low: Double, high: Double) = (30, 90)
+    static let estimateClickFramesPerHour: (low: Double, high: Double) = (40, 150)
+    static let estimateTypingPauseFramesPerHour: (low: Double, high: Double) = (20, 90)
+    static let estimateScrollSettleFramesPerHour: (low: Double, high: Double) = (15, 60)
+    static let estimateClipboardFramesPerHour: (low: Double, high: Double) = (2, 15)
+    /// Shares of heartbeat and fixed-interval captures that survive deduplication.
+    static let estimateHeartbeatKeptShare: (low: Double, high: Double) = (0.05, 0.25)
+    static let estimateTimerKeptShare: (low: Double, high: Double) = (0.2, 0.4)
 
-        if captureOnWindowChange {
-            lowGB += intervalOnlyBaselineLowGBAtTwoSeconds * lowExtraMultiplier * windowChangeEventShare
-            highGB += intervalOnlyBaselineHighGBAtTwoSeconds * highExtraMultiplier * windowChangeEventShare
+    /// Kept frames per active hour: event-trigger rates (or the fixed interval) times the deduplication curve.
+    static func keptFramesPerActiveHour(_ input: CaptureStorageEstimateInput) -> (low: Double, high: Double) {
+        var low = 0.0
+        var high = 0.0
+        func add(_ rate: (low: Double, high: Double)) {
+            low += rate.low
+            high += rate.high
+        }
+        if input.captureOnWindowChange { add(estimateWindowChangeFramesPerHour) }
+        if input.captureOnMouseClick { add(estimateClickFramesPerHour) }
+        switch input.schedulingMode {
+        case .eventDriven:
+            if input.captureOnTypingPause { add(estimateTypingPauseFramesPerHour) }
+            if input.captureOnScrollSettle { add(estimateScrollSettleFramesPerHour) }
+            if input.captureOnClipboardChange { add(estimateClipboardFramesPerHour) }
+            let heartbeat = CaptureTriggerPreferences.clampedHeartbeat(input.heartbeatSeconds)
+                ?? CaptureTriggerPreferences.defaultHeartbeatSeconds
+            let beats = 3_600 / heartbeat
+            add((beats * estimateHeartbeatKeptShare.low, beats * estimateHeartbeatKeptShare.high))
+        case .timer:
+            if input.captureIntervalSeconds > 0 {
+                let captures = 3_600 / input.captureIntervalSeconds
+                add((captures * estimateTimerKeptShare.low, captures * estimateTimerKeptShare.high))
+            }
+        }
+        let multiplier = deduplicationStorageMultiplier(for: input.deduplicationThreshold)
+            * (input.keepFramesOnMouseMovement ? keepFramesOnMouseMovementStorageMultiplier : 1)
+        return (low * multiplier, high * multiplier)
+    }
+
+    /// Library size after 30 days: pixels for the days they are kept (hybrid keeps the last six hours as HEIC
+    /// stills), plus the text, no more than the storage cap.
+    static func captureStorageEstimateRange(_ input: CaptureStorageEstimateInput) -> StorageEstimateRange {
+        let rate = keptFramesPerActiveHour(input)
+        let horizon = estimateHorizonDays
+        let textDays = input.textRetentionDays > 0 ? min(Double(input.textRetentionDays), horizon) : horizon
+        let pixelDays = min(input.pixelRetentionDays > 0 ? min(Double(input.pixelRetentionDays), horizon) : horizon, textDays)
+        let density = input.pixelDensity == .native ? estimateNativeDensityMultiplier : 1
+        let pixelBytes = Double(input.storageMode.estimatedPixelBytesPerFrame) * density
+        let hotExtraBytes = input.storageMode == .hybrid
+            ? Double(StorageMode.measuredStillBytesPerFrame - StorageMode.measuredCompactedBytesPerFrame) * density
+            : 0
+        let hotHours = min(StorageMode.compactionHotWindow / 3_600, estimateActiveHoursPerDay)
+
+        func gigabytes(_ framesPerHour: Double) -> Double {
+            let pixelFrames = framesPerHour * estimateActiveHoursPerDay * pixelDays
+            let textFrames = framesPerHour * estimateActiveHoursPerDay * textDays
+            let hotFrames = pixelDays > 0 ? framesPerHour * hotHours : 0
+            let bytes = pixelFrames * pixelBytes + hotFrames * hotExtraBytes + textFrames * estimateTextBytesPerFrame
+            return bytes / 1_000_000_000
         }
 
-        if captureOnMouseClick {
-            lowGB += intervalOnlyBaselineLowGBAtTwoSeconds * lowExtraMultiplier * mouseClickEventShare
-            highGB += calibratedMouseClickHighGBAtTwoSeconds
+        var low = gigabytes(rate.low)
+        var high = gigabytes(rate.high)
+        if input.maxStorageGB > 0 {
+            low = min(low, input.maxStorageGB)
+            high = min(high, input.maxStorageGB)
         }
+        return sanitizedStorageEstimateRange(lowGB: low, highGB: high)
+    }
 
-        return (lowGB, highGB)
+    static func captureStorageEstimateText(_ input: CaptureStorageEstimateInput) -> String {
+        formatStorageEstimate(range: captureStorageEstimateRange(input), capGB: input.maxStorageGB)
     }
 
     private static func sanitizedStorageEstimateRange(lowGB: Double, highGB: Double) -> StorageEstimateRange {
@@ -399,89 +383,52 @@ extension SettingsView {
         return StorageEstimateRange(lowGB: sanitizedLowGB, highGB: sanitizedHighGB)
     }
 
-    private static func formatStorageEstimate(range: StorageEstimateRange, retentionDays: Int) -> String {
-        let period = (1...30).contains(retentionDays) ? "retained" : "per month"
-        let sanitizedLowGB = range.lowGB
-        let sanitizedHighGB = range.highGB
-        let lowStr = String(format: "%.1f", sanitizedLowGB)
-        let highStr = String(format: "%.1f", sanitizedHighGB)
-
-        if sanitizedHighGB < 0.1 {
-            return "Estimated: <0.1 GB \(period)"
+    private static func formatStorageEstimate(range: StorageEstimateRange, capGB: Double) -> String {
+        let lowStr = String(format: "%.1f", range.lowGB)
+        let highStr = String(format: "%.1f", range.highGB)
+        let text: String
+        if range.highGB < 0.1 {
+            text = "Estimated: <0.1 GB after 30 days"
         } else if lowStr == highStr {
-            return "Estimated: ~\(lowStr) GB \(period)"
+            text = "Estimated: ~\(lowStr) GB after 30 days"
+        } else {
+            text = "Estimated: ~\(lowStr) to \(highStr) GB after 30 days"
         }
-
-        return "Estimated: ~\(lowStr) to \(highStr) GB \(period)"
+        if capGB > 0, range.highGB >= capGB - 0.0001 {
+            return text + " (storage limit)"
+        }
+        return text
     }
 
-    static func captureStorageEstimateText(
-        videoQuality: Double,
-        captureIntervalSeconds: Double,
-        captureOnWindowChange: Bool,
-        captureOnMouseClick: Bool,
-        deduplicationThreshold: Double = CaptureConfig.defaultDeduplicationThreshold,
-        keepFramesOnMouseMovement: Bool = false,
-        retentionDays: Int = 0
-    ) -> String {
-        let range = captureStorageEstimateRange(
-            videoQuality: videoQuality,
+    /// The scheduling the capture pipeline uses for the stored preferences (an explicit choice, else a customized
+    /// interval keeps the timer).
+    var effectiveCaptureSchedulingMode: CaptureSchedulingMode {
+        CaptureSchedulingMode.resolved(storedMode: captureModeRaw, captureIntervalSeconds: captureIntervalSeconds)
+    }
+
+    var captureStorageEstimateInput: CaptureStorageEstimateInput {
+        CaptureStorageEstimateInput(
+            storageMode: StorageMode.resolved(storedMode: storageModeRaw),
+            schedulingMode: effectiveCaptureSchedulingMode,
             captureIntervalSeconds: captureIntervalSeconds,
             captureOnWindowChange: captureOnWindowChange,
             captureOnMouseClick: captureOnMouseClick,
-            deduplicationThreshold: deduplicationThreshold,
-            keepFramesOnMouseMovement: keepFramesOnMouseMovement,
-            retentionDays: retentionDays
-        )
-        return Self.formatStorageEstimate(range: range, retentionDays: retentionDays)
-    }
-
-    static func captureStorageEstimateRange(
-        videoQuality: Double,
-        captureIntervalSeconds: Double,
-        captureOnWindowChange: Bool,
-        captureOnMouseClick: Bool,
-        deduplicationThreshold: Double = CaptureConfig.defaultDeduplicationThreshold,
-        keepFramesOnMouseMovement: Bool = false,
-        retentionDays: Int = 0
-    ) -> StorageEstimateRange {
-        let qualityMultiplier = Self.videoQualityMultiplier(for: normalizedVideoQuality(videoQuality))
-        let intervalMultiplier = Self.captureIntervalMultiplier(for: captureIntervalSeconds)
-        let deduplicationMultiplier = Self.deduplicationStorageMultiplier(
-            for: deduplicationThreshold
-        )
-        let mouseMovementMultiplier = keepFramesOnMouseMovement
-            ? Self.keepFramesOnMouseMovementStorageMultiplier
-            : 1.0
-        let eventDrivenHeuristic = Self.eventDrivenCaptureStorageHeuristicGB(
-            captureOnWindowChange: captureOnWindowChange,
-            captureOnMouseClick: captureOnMouseClick
-        )
-
-        let baselineLowGB = (intervalOnlyBaselineLowGBAtTwoSeconds * intervalMultiplier) + eventDrivenHeuristic.lowGB
-        let baselineHighGB = (intervalOnlyBaselineHighGBAtTwoSeconds * intervalMultiplier) + eventDrivenHeuristic.highGB
-        // A month is 30 days in the retention picker. Short retention shows
-        // the expected amount kept on-device rather than monthly accumulation.
-        let retentionMultiplier = (1...30).contains(retentionDays)
-            ? Double(retentionDays) / 30.0
-            : 1.0
-        let lowGB = baselineLowGB * qualityMultiplier * deduplicationMultiplier * mouseMovementMultiplier * retentionMultiplier
-        let highGB = baselineHighGB * qualityMultiplier * deduplicationMultiplier * mouseMovementMultiplier * retentionMultiplier
-        return Self.sanitizedStorageEstimateRange(lowGB: lowGB, highGB: highGB)
-    }
-
-    /// Estimated retained storage for short retention, otherwise monthly storage growth.
-    /// Reference: 50% quality at 2s interval ≈ 8-13 GB/month before event-driven uplift.
-    var videoQualityEstimateText: String {
-        Self.captureStorageEstimateText(
-            videoQuality: videoQuality,
-            captureIntervalSeconds: captureIntervalSeconds,
-            captureOnWindowChange: captureOnWindowChange,
-            captureOnMouseClick: captureOnMouseClick,
+            captureOnTypingPause: captureOnTypingPause,
+            captureOnScrollSettle: captureOnScrollSettle,
+            captureOnClipboardChange: captureOnClipboardChange,
+            heartbeatSeconds: captureHeartbeatSeconds,
+            pixelDensity: CapturePixelDensity(rawValue: capturePixelDensityRaw) ?? .nominal,
             deduplicationThreshold: deduplicationThreshold,
             keepFramesOnMouseMovement: effectiveMousePositionStorageMultiplierEnabled,
-            retentionDays: retentionDays
+            pixelRetentionDays: StorageMode.resolvedPixelRetentionDays(stored: pixelRetentionDays) ?? 0,
+            textRetentionDays: retentionDays,
+            maxStorageGB: maxStorageGB
         )
+    }
+
+    /// Estimated library size after 30 days for the current settings.
+    var videoQualityEstimateText: String {
+        Self.captureStorageEstimateText(captureStorageEstimateInput)
     }
 
     var storageEstimateValueText: String {
@@ -489,15 +436,7 @@ extension SettingsView {
     }
 
     var storageEstimateRange: StorageEstimateRange {
-        Self.captureStorageEstimateRange(
-            videoQuality: videoQuality,
-            captureIntervalSeconds: captureIntervalSeconds,
-            captureOnWindowChange: captureOnWindowChange,
-            captureOnMouseClick: captureOnMouseClick,
-            deduplicationThreshold: deduplicationThreshold,
-            keepFramesOnMouseMovement: effectiveMousePositionStorageMultiplierEnabled,
-            retentionDays: retentionDays
-        )
+        Self.captureStorageEstimateRange(captureStorageEstimateInput)
     }
 
     static func shouldApplyMousePositionStorageMultiplier(captureMousePosition: Bool) -> Bool {

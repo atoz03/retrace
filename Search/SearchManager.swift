@@ -304,16 +304,30 @@ public actor SearchManager: SearchProtocol {
     /// Build an FTS query that searches OCR columns and applies exclusions globally.
     /// Example: `haseab -wave` becomes:
     /// `((text:(haseab*)) OR (otherText:(haseab*))) NOT ((text:(wave)) OR (otherText:(wave)))`
+    /// CJK terms match bigram phrases in the `cjk` shadow column (see `CJKSearchText`).
     static func buildScopedFTSQuery(for parsed: ParsedQuery) -> String {
-        let includeQuery = buildIncludeFTSQuery(for: parsed)
-        let trimmedInclude = includeQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedInclude.isEmpty else { return includeQuery }
+        let cjkColumn = CJKSearchText.columnName
+        var query: String
+        if let rawQuery = parsed.rawQuery, let boolean = try? BooleanSearchQuery(rawQuery) {
+            query = boolean.scopedIncludeFTSQuery(formatTerm: { "\"\($0)\"*" }, cjkColumn: cjkColumn)
+            guard !query.isEmpty else { return query }
+        } else {
+            let includeQuery = buildIncludeFTSQuery(for: parsed)
+            let trimmedInclude = includeQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedInclude.isEmpty else { return includeQuery }
+            query = "((text:(\(trimmedInclude))) OR (otherText:(\(trimmedInclude))) OR (\(cjkColumn):(\(trimmedInclude))))"
+        }
 
-        var query = "((text:(\(trimmedInclude))) OR (otherText:(\(trimmedInclude))))"
         for excluded in parsed.excludedTerms {
             let escaped = QueryTokenizer.sanitizeFTSTerm(excluded)
-            let excludedToken = excluded.contains(where: \.isWhitespace) ? "\"\(escaped)\"" : escaped
-            let excludedScope = "((text:(\(excludedToken))) OR (otherText:(\(excludedToken))))"
+            let excludedScope: String
+            if CJKSearchText.containsCJK(escaped) {
+                excludedScope = BooleanSearchQuery.scopedExclusionFTSQuery(
+                    for: QueryToken(kind: .excludedPhrase, rawValue: excluded, text: excluded), cjkColumn: cjkColumn)
+            } else {
+                let excludedToken = excluded.contains(where: \.isWhitespace) ? "\"\(escaped)\"" : escaped
+                excludedScope = "((text:(\(excludedToken))) OR (otherText:(\(excludedToken))))"
+            }
             query = "(\(query) NOT \(excludedScope))"
         }
 

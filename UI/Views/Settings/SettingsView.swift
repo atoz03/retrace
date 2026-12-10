@@ -114,6 +114,26 @@ public struct SettingsView: View {
     @State var pendingRetentionDays: Int?
     @State var previewRetentionDays: Int?  // Visual preview while selecting
     @AppStorage("maxStorageGB", store: settingsStore) var maxStorageGB: Double = SettingsDefaults.maxStorageGB
+    @AppStorage(StorageMode.preferenceKey, store: settingsStore) var storageModeRaw: String = SettingsDefaults.storageMode.rawValue
+    @AppStorage(StorageMode.pixelRetentionPreferenceKey, store: settingsStore) var pixelRetentionDays: Int = SettingsDefaults.pixelRetentionDays
+    @AppStorage(CaptureSchedulingMode.preferenceKey, store: settingsStore) var captureModeRaw: String?
+    @AppStorage(CapturePixelDensity.preferenceKey, store: settingsStore) var capturePixelDensityRaw: String = SettingsDefaults.capturePixelDensity.rawValue
+    @AppStorage(CaptureTriggerPreferences.typingPauseKey, store: settingsStore) var captureOnTypingPause = SettingsDefaults.captureOnTypingPause
+    @AppStorage(CaptureTriggerPreferences.scrollSettleKey, store: settingsStore) var captureOnScrollSettle = SettingsDefaults.captureOnScrollSettle
+    @AppStorage(CaptureTriggerPreferences.clipboardChangeKey, store: settingsStore) var captureOnClipboardChange = SettingsDefaults.captureOnClipboardChange
+    @AppStorage(CaptureTriggerPreferences.heartbeatSecondsKey, store: settingsStore) var captureHeartbeatSeconds: Double = SettingsDefaults.captureHeartbeatSeconds
+    @AppStorage(ProcessingConfig.recognitionLanguagesPreferenceKey, store: settingsStore) var ocrRecognitionLanguagesRaw: String = SettingsDefaults.ocrRecognitionLanguages
+    @AppStorage(AgentAccess.agentAccessKey, store: settingsStore) var enableAgentAccess = SettingsDefaults.enableAgentAccess
+    /// Library drive status, free space and usage, loaded off the main thread when the Storage tab appears.
+    @State var libraryStatus: LibraryStatusSnapshot?
+    @State var ocrLanguagesDraft: String = ""
+    @State var showOCRLanguagesRestartNote = false
+    @State var didCopyMCPCommand = false
+    @State var isConfirmingAgentAccess = false
+    @State var ocrLanguagesNote: String?
+    /// A pixel retention or storage cap change that removes images, waiting for confirmation.
+    @State var pendingPixelRetentionDays: Int?
+    @State var pendingMaxStorageGB: Double?
     @AppStorage("useRewindData", store: settingsStore) var useRewindData: Bool = SettingsDefaults.useRewindData
     @State var rewindCutoffDateSelection: Date = Calendar.current.startOfDay(
         for: ServiceContainer.rewindCutoffDate(in: settingsStore)

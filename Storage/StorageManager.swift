@@ -420,6 +420,9 @@ public actor StorageManager: StorageProtocol {
     private let crashReportDirectory: String
     private var segmentRewriteExecutor: SegmentRewriteExecutor
     private var walAvailabilityIssue: WALAvailabilityIssue?
+    /// Explicit bitrate for new capture writers (the leanVideo storage mode); nil keeps the quality-derived one.
+    /// Rewrites of existing videos keep `encoderConfig`.
+    private var captureTargetBitrate: Int?
 
     /// Counter to ensure unique segment IDs even if created within same millisecond
     private var segmentCounter: Int = 0
@@ -521,6 +524,26 @@ public actor StorageManager: StorageProtocol {
         segmentRewriteExecutor = SegmentRewriteExecutor(encoderConfig: config)
     }
 
+    /// Sets an explicit bitrate for capture writers created from now on (nil: derive it from quality).
+    public func setCaptureTargetBitrate(_ bitrate: Int?) {
+        captureTargetBitrate = bitrate.flatMap { $0 > 0 ? $0 : nil }
+    }
+
+    public func currentCaptureTargetBitrate() -> Int? {
+        captureTargetBitrate
+    }
+
+    private var captureWriterEncoderConfig: VideoEncoderConfig {
+        guard let captureTargetBitrate else { return encoderConfig }
+        return VideoEncoderConfig(
+            codec: encoderConfig.codec,
+            targetBitrate: captureTargetBitrate,
+            keyframeInterval: encoderConfig.keyframeInterval,
+            useHardwareEncoder: encoderConfig.useHardwareEncoder,
+            quality: encoderConfig.quality
+        )
+    }
+
     public func createSegmentWriter() async throws -> SegmentWriter {
         guard config != nil else {
             throw StorageError.directoryCreationFailed(path: "Storage not initialized")
@@ -546,7 +569,7 @@ public actor StorageManager: StorageProtocol {
             fileURL: fileURL,
             relativePath: relative,
             walManager: walManager,
-            encoderConfig: encoderConfig
+            encoderConfig: captureWriterEncoderConfig
         )
     }
 
@@ -805,12 +828,114 @@ public actor StorageManager: StorageProtocol {
         frameIndex: Int,
         enforceTimestampMatch: Bool = true
     ) async throws -> Data {
+        if StillFrameCodec.isStillPath(videoPath) {
+            return try readStillFrameJPEG(absolutePath: videoPath)
+        }
         let videoURL = URL(fileURLWithPath: videoPath)
         return try await extractSingleFrame(
             from: videoURL,
             frameIndex: frameIndex,
             enforceTimestampMatch: enforceTimestampMatch
         )
+    }
+
+    // MARK: - Still frames
+
+    /// A still file as JPEG, what frame readers return for video frames too.
+    private func readStillFrameJPEG(absolutePath: String) throws -> Data {
+        let image: CGImage
+        do {
+            image = try StillFrameCodec.decodeImage(at: URL(fileURLWithPath: absolutePath))
+        } catch StillFrameCodecError.fileMissing {
+            throw StorageError.fileNotFound(path: absolutePath)
+        } catch {
+            throw StorageError.fileReadFailed(path: absolutePath, underlying: String(describing: error))
+        }
+        return try convertCGImageToJPEG(image)
+    }
+
+    /// Encodes still files into one 1x HEVC video at an explicit bitrate, for idle compaction. Frame `i` of the
+    /// video is `relativePaths[i]`; the stills must share one pixel size. The video waits in `temp/` and nothing
+    /// under `chunks/` changes until `installEncodedStillSegment`. Its day folder is the first frame's.
+    public func encodeStillsToSegment(
+        relativePaths: [String],
+        firstCapturedAt: Date,
+        targetBitrate: Int
+    ) async throws -> EncodedStillSegment {
+        guard AppPaths.isStorageVolumeAvailable(path: storageRootURL.path) else {
+            throw StorageError.fileWriteFailed(path: storageRootURL.path, underlying: "Storage volume unavailable")
+        }
+        let stillURLs = try relativePaths.map {
+            try StillFrameCodec.fileURL(relativePath: $0, storageRoot: storageRootURL)
+        }
+
+        segmentCounter += 1
+        let baseID = Int64(Date().timeIntervalSince1970 * 1000)
+        let segmentID = VideoSegmentID(value: baseID + Int64(segmentCounter % 1000))
+        let finalURL = try await directoryManager.segmentURL(for: segmentID, date: firstCapturedAt)
+        let relativePath = await directoryManager.relativePath(from: finalURL)
+        let temporaryDirectory = storageRootURL.appendingPathComponent("temp", isDirectory: true)
+        try FileManager.default.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
+        let temporaryURL = temporaryDirectory.appendingPathComponent(
+            "\(StillSegmentEncoder.temporaryFilePrefix)\(segmentID.stringValue).mp4"
+        )
+
+        let encoded = try await StillSegmentEncoder.encode(
+            stillURLs: stillURLs,
+            outputURL: temporaryURL,
+            targetBitrate: targetBitrate,
+            quality: encoderConfig.quality
+        )
+        return EncodedStillSegment(
+            segmentID: segmentID,
+            temporaryURL: temporaryURL,
+            finalURL: finalURL,
+            relativePath: relativePath,
+            width: encoded.width,
+            height: encoded.height,
+            frameCount: stillURLs.count,
+            fileSizeBytes: encoded.fileSizeBytes
+        )
+    }
+
+    /// Moves an encoded compaction video to its `chunks/` path, durably (fsync of the file and its folder).
+    public func installEncodedStillSegment(_ segment: EncodedStillSegment) throws {
+        let descriptor = open(segment.temporaryURL.path, O_RDONLY)
+        if descriptor >= 0 {
+            _ = fsync(descriptor)
+            close(descriptor)
+        }
+        guard rename(segment.temporaryURL.path, segment.finalURL.path) == 0 else {
+            throw StorageError.fileWriteFailed(
+                path: segment.finalURL.path,
+                underlying: "rename failed: \(String(cString: strerror(errno)))"
+            )
+        }
+        StillFrameCodec.syncDirectory(segment.finalURL.deletingLastPathComponent())
+    }
+
+    /// Removes a compaction video that will not be (or, after a failed commit, is no longer) referenced.
+    public func discardEncodedStillSegment(_ segment: EncodedStillSegment) {
+        try? FileManager.default.removeItem(at: segment.temporaryURL)
+        try? FileManager.default.removeItem(at: segment.finalURL)
+        segmentPathCache = segmentPathCache.filter { $0.value != segment.finalURL }
+    }
+
+    /// Deletes compaction output left in `temp/` by a run that never installed it; returns how many went.
+    @discardableResult
+    public func removeStaleCompactionTemporaryFiles() -> Int {
+        let temporaryDirectory = storageRootURL.appendingPathComponent("temp", isDirectory: true)
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: temporaryDirectory,
+            includingPropertiesForKeys: nil
+        ) else {
+            return 0
+        }
+        var removed = 0
+        for entry in entries where entry.lastPathComponent.hasPrefix(StillSegmentEncoder.temporaryFilePrefix) {
+            if (try? FileManager.default.removeItem(at: entry)) != nil { removed += 1 }
+        }
+        return removed
     }
 
     /// Apply a generic post-capture rewrite/delete mutation to a finalized segment.
@@ -1019,6 +1144,9 @@ public actor StorageManager: StorageProtocol {
     /// Read a frame from path using the old decode-all-frames approach (SLOW)
     /// Kept for easy rollback if B-frame issues are discovered.
     public func readFrameFromPathDecodeAll(videoPath: String, frameIndex: Int) async throws -> Data {
+        if StillFrameCodec.isStillPath(videoPath) {
+            return try readStillFrameJPEG(absolutePath: videoPath)
+        }
         let cacheKey = Int64(videoPath.hashValue)
 
         if let cacheEntry = frameCache[cacheKey] {
@@ -1429,11 +1557,13 @@ public actor StorageManager: StorageProtocol {
     public func getTotalStorageUsed(includeRewind: Bool = false) async throws -> Int64 {
         var totalSize: Int64 = 0
 
-        // Retrace storage: chunks/ folder + retrace.db
+        // Retrace storage: chunks/ and stills/ folders + retrace.db
         let retraceChunksURL = storageRootURL.appendingPathComponent("chunks", isDirectory: true)
+        let retraceStillsURL = storageRootURL.appendingPathComponent(StillFrameCodec.directoryName, isDirectory: true)
         let retraceDbURL = storageRootURL.appendingPathComponent("retrace.db")
         let retraceChunksSize = calculateFolderSize(at: retraceChunksURL)
         totalSize += retraceChunksSize
+        totalSize += calculateFolderSize(at: retraceStillsURL)
 
         totalSize += logicalFileSizeIfPresent(at: retraceDbURL)
 
@@ -1453,10 +1583,13 @@ public actor StorageManager: StorageProtocol {
 
     public func getStorageUsedForDateRange(from startDate: Date, to endDate: Date) async throws -> Int64 {
         let chunksURL = storageRootURL.appendingPathComponent("chunks", isDirectory: true)
+        let stillsURL = storageRootURL.appendingPathComponent(StillFrameCodec.directoryName, isDirectory: true)
         let fileManager = FileManager.default
         let calendar = Calendar.current
 
-        guard fileManager.fileExists(atPath: chunksURL.path) else { return 0 }
+        let hasChunks = fileManager.fileExists(atPath: chunksURL.path)
+        let hasStills = fileManager.fileExists(atPath: stillsURL.path)
+        guard hasChunks || hasStills else { return 0 }
 
         var totalSize: Int64 = 0
         var currentDate = calendar.startOfDay(for: startDate)
@@ -1475,8 +1608,17 @@ public actor StorageManager: StorageProtocol {
                 .appendingPathComponent(yearMonth, isDirectory: true)
                 .appendingPathComponent(dayStr, isDirectory: true)
 
-            if fileManager.fileExists(atPath: dayFolderURL.path) {
+            if hasChunks, fileManager.fileExists(atPath: dayFolderURL.path) {
                 totalSize += calculateImmediateChildrenLogicalSize(at: dayFolderURL)
+            }
+
+            // Still files live in stills/YYYY-MM-DD/.
+            let stillDayFolderURL = stillsURL.appendingPathComponent(
+                String(format: "%04d-%02d-%02d", year, month, day),
+                isDirectory: true
+            )
+            if hasStills, fileManager.fileExists(atPath: stillDayFolderURL.path) {
+                totalSize += calculateImmediateChildrenLogicalSize(at: stillDayFolderURL)
             }
 
             currentDate = calendar.date(byAdding: .day, value: 1, to: currentDate)!

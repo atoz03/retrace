@@ -44,6 +44,11 @@ public actor ProcessingManager: ProcessingProtocol {
     private var extractionWaiters: [CheckedContinuation<Void, Never>] = []
     private var useRegionBasedOCR: Bool = true
 
+    // Accessibility-first text: in-memory per-app quality, sampled against OCR.
+    private let accessibilityQuality: AccessibilityTextQualityRegistry
+    private var qualitySampler = AccessibilityQualitySampler()
+    private var accessibilityQualitySamples = 0
+
 
     // Region OCR statistics
     private var totalEnergySavings: Double = 0
@@ -57,11 +62,15 @@ public actor ProcessingManager: ProcessingProtocol {
 
     // MARK: - Initialization
 
-    public init(config: ProcessingConfig = .default) {
+    public init(
+        config: ProcessingConfig = .default,
+        accessibilityQuality: AccessibilityTextQualityRegistry = .shared
+    ) {
         self.config = config
         self.ocr = VisionOCR(recognitionLanguages: config.recognitionLanguages)
         self.accessibility = AccessibilityService()
         self.merger = TextMerger()
+        self.accessibilityQuality = accessibilityQuality
     }
 
     // MARK: - ProcessingProtocol
@@ -71,24 +80,69 @@ public actor ProcessingManager: ProcessingProtocol {
     }
 
 
+    /// Text for a frame whose only visible window is fully covered by a good saved
+    /// accessibility reference, built without pixels or Vision. nil means the frame
+    /// needs OCR (and `extractText(from:)` with its image).
+    public func extractTextWithoutPixels(from frame: CapturedFrame) async -> ExtractedText? {
+        guard config.accessibilityEnabled, let snapshot = frame.accessibilitySnapshot,
+              let normalized = frame.metadata.ocrRegions,
+              let windows = WindowOCRPlanner.pixelRegions(normalized, width: frame.width, height: frame.height),
+              TextSourcePlanner.accessibilityWindow(for: snapshot, in: windows) != nil else { return nil }
+        let bundleID = frame.metadata.appBundleID
+        // A frame due for a quality sample is read with OCR as well.
+        guard !qualitySampler.wouldSample(bundleID: bundleID) else { return nil }
+        let plan = TextSourcePlanner.plan(
+            snapshot: snapshot, windowRegions: windows,
+            prefersAccessibility: accessibilityQuality.prefersAccessibilityText(bundleID: bundleID),
+            samplesQuality: false
+        )
+        guard plan.isAccessibilityOnly else { return nil }
+        _ = qualitySampler.shouldSample(bundleID: bundleID)
+        return accessibilityOnlyText(frame: frame, plan: plan, windows: windows, startTime: Date())
+    }
+
     public func extractText(from frame: CapturedFrame) async throws -> ExtractedText {
+        try await extractText(from: frame, allowingAccessibilityText: true)
+    }
+
+    public func extractTextWithOCRGeometry(from frame: CapturedFrame) async throws -> ExtractedText {
+        try await extractText(from: frame, allowingAccessibilityText: false)
+    }
+
+    private func extractText(from frame: CapturedFrame, allowingAccessibilityText: Bool) async throws -> ExtractedText {
         // Actor methods reenter across OCR awaits. Keep the previous pixels and OCR cache
         // in one ordered frame transaction while requests within a frame can run concurrently.
         await beginFrameExtraction()
         defer { endFrameExtraction() }
         try Task.checkCancellation()
-        let instrumentation = await ProcessingExtractRequestInstrumentation.begin()
         let startTime = Date()
+        let windowRegions = frame.metadata.ocrRegions.map {
+            WindowOCRPlanner.pixelRegions($0, width: frame.width, height: frame.height) ?? []
+        }
+        let textPlan = allowingAccessibilityText
+            ? planTextSources(for: frame, windowRegions: windowRegions)
+            : TextSourceDecision(plan: .ocrOnly(windowCount: windowRegions?.count ?? 0), sampleWindow: nil)
+        if textPlan.plan.isAccessibilityOnly, let windows = windowRegions {
+            return accessibilityOnlyText(frame: frame, plan: textPlan.plan, windows: windows, startTime: startTime)
+        }
+        let instrumentation = await ProcessingExtractRequestInstrumentation.begin()
         do {
             let ocrExtraction = try await extractOCRRegions(
                 from: frame,
+                skippingWindows: textPlan.plan.skippedOCRWindows.compactMap { windowRegions?[$0] },
                 instrumentation: instrumentation
             )
-            let windowRegions = frame.metadata.ocrRegions.map {
-                WindowOCRPlanner.pixelRegions($0, width: frame.width, height: frame.height) ?? []
-            }
             let orderedOCRRegions = OCRReadingOrder.ordered(ocrExtraction.regions, windows: windowRegions)
-            let ocrRegions: [TextRegion]
+            if let sampleWindow = textPlan.sampleWindow, let snapshot = frame.accessibilitySnapshot,
+               let windows = windowRegions {
+                // Uncorrected OCR: the corrector pulls OCR towards AX and would inflate recall.
+                if let recall = TextSourcePlanner.accessibilityRecall(
+                    ocrRegions: orderedOCRRegions, snapshot: snapshot, window: sampleWindow, in: windows) {
+                    accessibilityQuality.record(bundleID: frame.metadata.appBundleID, recall: recall, at: Date())
+                    accessibilityQualitySamples += 1
+                }
+            }
+            var ocrRegions: [TextRegion]
             if config.accessibilityEnabled, let snapshot = frame.accessibilitySnapshot {
                 ocrRegions = await AccessibilityOCRCorrector.correct(
                     orderedOCRRegions, snapshot: snapshot,
@@ -97,6 +151,9 @@ public actor ProcessingManager: ProcessingProtocol {
                 )
             } else {
                 ocrRegions = orderedOCRRegions
+            }
+            if textPlan.plan.usesAccessibilityText {
+                ocrRegions = OCRReadingOrder.ordered(ocrRegions + textPlan.plan.accessibilityRegions, windows: windowRegions)
             }
             let ocrStage = await instrumentation.recordOCRStage(
                 ocrRegions: ocrRegions,
@@ -109,7 +166,8 @@ public actor ProcessingManager: ProcessingProtocol {
                 metadata: frame.metadata,
                 ocrRegions: ocrRegions,
                 startTime: startTime,
-                instrumentation: instrumentation
+                instrumentation: instrumentation,
+                textSource: textPlan.plan.textSource
             )
             await instrumentation.recordExtractCompletion(
                 ocrStage: ocrStage,
@@ -135,10 +193,89 @@ public actor ProcessingManager: ProcessingProtocol {
         else { extractionWaiters.removeFirst().resume() }
     }
 
+    private struct TextSourceDecision {
+        var plan: TextSourcePlanner.Plan
+        /// Window whose AX quality this frame measures, if any.
+        var sampleWindow: Int?
+    }
+
+    private func planTextSources(for frame: CapturedFrame, windowRegions: [CGRect]?) -> TextSourceDecision {
+        let none = TextSourceDecision(plan: .ocrOnly(windowCount: windowRegions?.count ?? 0), sampleWindow: nil)
+        guard config.accessibilityEnabled, let snapshot = frame.accessibilitySnapshot,
+              let windows = windowRegions, !windows.isEmpty,
+              let axWindow = TextSourcePlanner.accessibilityWindow(for: snapshot, in: windows) else { return none }
+        let bundleID = frame.metadata.appBundleID
+        let sample = qualitySampler.shouldSample(bundleID: bundleID)
+        var plan = TextSourcePlanner.plan(
+            snapshot: snapshot, windowRegions: windows,
+            prefersAccessibility: accessibilityQuality.prefersAccessibilityText(bundleID: bundleID),
+            samplesQuality: sample
+        )
+        // Full-frame OCR cannot leave a window out; only whole-frame AX text is safe then.
+        if plan.usesAccessibilityText, !plan.isAccessibilityOnly, !useRegionBasedOCR {
+            plan = .ocrOnly(windowCount: windows.count, accessibilityWindow: axWindow)
+        }
+        return TextSourceDecision(plan: plan, sampleWindow: sample ? axWindow : nil)
+    }
+
+    public func accessibilityQualitySampleCount() async -> Int { accessibilityQualitySamples }
+
+    /// Splits regions into main content and UI chrome: the top 5% (menu bar) and
+    /// bottom 5% (Dock) of the frame. Pixel coordinates, 0 = top.
+    static func splitChrome(_ regions: [TextRegion], frameHeight: Int) -> (main: [TextRegion], chrome: [TextRegion]) {
+        let height = max(CGFloat(frameHeight), 1)
+        let top = height * 0.05, bottom = height * 0.95
+        var main: [TextRegion] = [], chrome: [TextRegion] = []
+        for region in regions {
+            let isChrome = region.bounds.origin.y + region.bounds.height <= top || region.bounds.origin.y >= bottom
+            if isChrome { chrome.append(region) } else { main.append(region) }
+        }
+        return (main, chrome)
+    }
+
+    private func accessibilityOnlyText(frame: CapturedFrame, plan: TextSourcePlanner.Plan,
+                                       windows: [CGRect], startTime: Date) -> ExtractedText {
+        let regions = OCRReadingOrder.ordered(plan.accessibilityRegions, windows: windows)
+        let (main, chrome) = Self.splitChrome(regions, frameHeight: frame.height)
+        let text = ExtractedText(frameID: FrameID(value: 0), timestamp: frame.timestamp, regions: main,
+                                 chromeRegions: chrome, metadata: frame.metadata, textSource: .accessibility)
+        framesProcessed += 1
+        totalOCRTimeMs += Date().timeIntervalSince(startTime) * 1000
+        totalTextLength += text.wordCount
+        return text
+    }
+
     private func extractOCRRegions(
         from frame: CapturedFrame,
+        skippingWindows skippedWindows: [CGRect] = [],
         instrumentation: ProcessingExtractRequestInstrumentation
     ) async throws -> OCRExtractionOutput {
+        // Apps whose text has to come from OCR may carry a transient native-density
+        // copy. Read that, then map boxes back to the stored frame's pixels.
+        if let image = frame.ocrImage, frame.width > 0, frame.height > 0,
+           image.width > frame.width, image.height > frame.height {
+            let scaleX = CGFloat(image.width) / CGFloat(frame.width)
+            let scaleY = CGFloat(image.height) / CGFloat(frame.height)
+            let nativeFrame = CapturedFrame(
+                timestamp: frame.timestamp, imageData: image.imageData, width: image.width,
+                height: image.height, bytesPerRow: image.bytesPerRow, metadata: frame.metadata
+            )
+            let native = try await extractOCRRegions(
+                from: nativeFrame,
+                skippingWindows: skippedWindows.map {
+                    CGRect(x: $0.minX * scaleX, y: $0.minY * scaleY, width: $0.width * scaleX, height: $0.height * scaleY)
+                },
+                instrumentation: instrumentation
+            )
+            let mapped = native.regions.map { region in
+                TextRegion(frameID: region.frameID, text: region.text,
+                           bounds: CGRect(x: region.bounds.minX / scaleX, y: region.bounds.minY / scaleY,
+                                          width: region.bounds.width / scaleX, height: region.bounds.height / scaleY),
+                           confidence: region.confidence, createdAt: region.createdAt)
+            }
+            return OCRExtractionOutput(regions: mapped, mode: native.mode)
+        }
+
         // Ensure full-frame cache is initialized for region-based OCR
         if fullFrameCache == nil {
             fullFrameCache = FullFrameOCRCache()
@@ -155,7 +292,8 @@ public actor ProcessingManager: ProcessingProtocol {
                 previousFrame: previousFrame,
                 cache: cache,
                 config: config,
-                extractInstrumentation: instrumentation
+                extractInstrumentation: instrumentation,
+                skippedWindows: skippedWindows
             )
             ocrOutput = OCRExtractionOutput(
                 regions: result.regions,
@@ -198,36 +336,16 @@ public actor ProcessingManager: ProcessingProtocol {
         metadata frameMetadata: FrameMetadata,
         ocrRegions: [TextRegion],
         startTime: Date,
-        instrumentation: ProcessingExtractRequestInstrumentation
+        instrumentation: ProcessingExtractRequestInstrumentation,
+        textSource: TextSource = .ocr
     ) async throws -> BuildExtractedTextOutput {
         let buildStage = await instrumentation.beginBuildStage()
 
-        // Separate UI chrome from main content
-        // Chrome = top 5% (menu bar/status bar) + bottom 5% (dock)
-        // Coordinates are now in pixel space with Y flipped (0 = top)
-        let normalizedFrameHeight = max(CGFloat(frameHeight), 1)
-        let topChromeThreshold = normalizedFrameHeight * 0.05    // Top 5%
-        let bottomChromeThreshold = normalizedFrameHeight * 0.95 // Bottom 5%
-
-        var mainRegions: [TextRegion] = []
-        var chromeRegions: [TextRegion] = []
-
-        for region in ocrRegions {
-            let regionTopY = region.bounds.origin.y
-            let regionBottomY = region.bounds.origin.y + region.bounds.height
-
-            // Check if region is in UI chrome areas
-            let isTopChrome = regionBottomY <= topChromeThreshold
-            let isBottomChrome = regionTopY >= bottomChromeThreshold
-
-            if isTopChrome || isBottomChrome {
-                chromeRegions.append(region)
-            } else {
-                mainRegions.append(region)
-            }
-        }
-        // AX corrections have already been applied to the OCR regions. Never query
-        // the current foreground app for a historical frame or append AX-only text.
+        // Separate UI chrome (top and bottom 5%) from main content.
+        let (mainRegions, chromeRegions) = Self.splitChrome(ocrRegions, frameHeight: frameHeight)
+        // AX corrections have already been applied to the OCR regions, and any AX
+        // text comes from the frame's saved reference. Never query the current
+        // foreground app for a historical frame.
         let fullText = mainRegions.map(\.text).joined(separator: " ")
         let chromeText = chromeRegions.map(\.text).joined(separator: " ")
         let metadata = frameMetadata
@@ -241,7 +359,8 @@ public actor ProcessingManager: ProcessingProtocol {
             chromeRegions: chromeRegions, // UI chrome regions (c1)
             fullText: fullText,          // Main content text
             chromeText: chromeText,      // UI chrome text
-            metadata: metadata
+            metadata: metadata,
+            textSource: textSource
         )
         let outputPayloadBytes = buildStage.recordOutputPayload(extractedText)
 

@@ -1,19 +1,41 @@
 import Foundation
 import ApplicationServices
+import AppKit
 import CoreGraphics
 import Shared
 
 /// Runs on the capture actor, never on main. AX calls have a short messaging timeout;
 /// the wall-clock deadline is best effort because a single system call can overrun it.
 enum AccessibilitySnapshotCollector {
+    /// Elements visited per snapshot.
+    static let nodeBudget = 2000
+    /// Best-effort wall-clock budget per snapshot, window lookup included.
+    static let timeBudget: TimeInterval = 0.12
+    /// Encoded element bytes; leaves room under `AccessibilitySnapshot.maximumBytes`.
+    static let elementByteBudget = 110_000
+
+    /// Text read from AXValue (or AXTitle).
+    static let valueTextRoles: Set<String> = ["AXStaticText", "AXLink"]
+    /// Editable text: the visible character range only, never the whole document.
+    static let editableTextRoles: Set<String> = ["AXTextArea", "AXTextField", "AXComboBox"]
+    /// Controls whose visible label is their AXTitle. Children are skipped once the
+    /// title is used, so a label is not read twice.
+    static let labelRoles: Set<String> = [
+        "AXButton", "AXMenuButton", "AXPopUpButton", "AXCheckBox", "AXRadioButton",
+        "AXMenuItem", "AXDisclosureTriangle", "AXTab"
+    ]
+
     /// Self-targeted AX requests invoke AppKit/SwiftUI on the calling thread.
     /// The capture actor must never walk its own process's accessibility tree.
     static func isQueryableTarget(pid: pid_t) -> Bool {
         pid != ProcessInfo.processInfo.processIdentifier
     }
 
+    /// `outputScale` maps the captured image's pixels to the stored frame's pixels
+    /// (for example 0.5 when a native capture is stored at one pixel per point).
     static func collect(pid: pid_t?, windowID: CGWindowID?, windowBounds: CGRect?, displayBounds: CGRect,
-                        width: Int, height: Int, capturedAt: Date, capturedImage: CGImage) -> AccessibilitySnapshot? {
+                        width: Int, height: Int, capturedAt: Date, capturedImage: CGImage,
+                        outputScale: CGFloat = 1, bundleID: String? = nil) -> AccessibilitySnapshot? {
         guard let pid, isQueryableTarget(pid: pid), AXIsProcessTrusted(),
               let windowID, let expectedBounds = windowBounds else { return nil }
         let start = Date()
@@ -26,6 +48,7 @@ enum AccessibilitySnapshotCollector {
 
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.01)
+        AccessibilityTreeEnabler.enableIfNeeded(app: app, pid: pid, bundleID: bundleID)
         let applicationName = windows[targetIndex][kCGWindowOwnerName as String] as? String
         let expectedTitle = windows[targetIndex][kCGWindowName as String] as? String
         guard let window = matchedWindow(app, bounds: expectedBounds, title: expectedTitle, applicationName: applicationName, startedAt: start),
@@ -37,18 +60,25 @@ enum AccessibilitySnapshotCollector {
         var truncated = false
         let sx = CGFloat(width) / displayBounds.width, sy = CGFloat(height) / displayBounds.height
         while let (element, depth) = stack.popLast() {
-            guard visited < 750, depth < 40, Date().timeIntervalSince(start) < 0.06 else { truncated = true; break }
+            guard visited < nodeBudget, depth < 40, Date().timeIntervalSince(start) < timeBudget else { truncated = true; break }
             visited += 1
             let role = attribute(element, kAXRoleAttribute) as? String ?? ""
             let subrole = attribute(element, kAXSubroleAttribute) as? String ?? ""
             if role == "AXSecureTextField" || subrole == "AXSecureTextField" || attribute(element, kAXHiddenAttribute) as? Bool == true { continue }
             if let bounds = rect(element), !bounds.intersects(initialBounds.intersection(displayBounds)) { continue }
-            if ["AXStaticText", "AXTextArea", "AXTextField", "AXLink"].contains(role), let bounds = rect(element) {
+            var usedLabel = false
+            if valueTextRoles.contains(role) || editableTextRoles.contains(role) || labelRoles.contains(role),
+               let bounds = rect(element) {
                 let text: String
-                if role == "AXTextArea" || role == "AXTextField" {
+                if editableTextRoles.contains(role) {
                     // Ask for the bounded visible range directly. Reading AXValue first
                     // can materialize an entire document even when we later truncate it.
-                    text = visibleText(element) ?? ""
+                    text = visibleText(element)
+                        ?? (role == "AXComboBox" ? (attribute(element, kAXValueAttribute) as? String).map { String($0.prefix(2000)) } : nil)
+                        ?? ""
+                } else if labelRoles.contains(role) {
+                    text = String(((attribute(element, kAXTitleAttribute) as? String) ?? "").prefix(2000))
+                    usedLabel = !text.isEmpty
                 } else {
                     let content = (attribute(element, kAXValueAttribute) as? String)
                         ?? (attribute(element, kAXTitleAttribute) as? String) ?? ""
@@ -57,14 +87,16 @@ enum AccessibilitySnapshotCollector {
                 if !text.isEmpty, bounds.width > 0, bounds.height > 0, initialBounds.contains(bounds), displayBounds.contains(bounds) {
                     let pixelBounds = CGRect(x: (bounds.minX-displayBounds.minX)*sx, y: (bounds.minY-displayBounds.minY)*sy,
                                              width: bounds.width*sx, height: bounds.height*sy)
-                    let precise = role != "AXTextArea" && bounds.height*sy <= 45
+                    // About one line of text, in points, independent of pixel density.
+                    let precise = role != "AXTextArea" && bounds.height <= 24
                     let item = AccessibilitySnapshot.Element(text: text, bounds: pixelBounds, precise: precise)
                     let cost = (try? JSONEncoder().encode(item).count) ?? AccessibilitySnapshot.maximumBytes
-                    if bytes + cost < 110000 { result.append(item); bytes += cost } else { truncated = true }
+                    if bytes + cost < elementByteBudget { result.append(item); bytes += cost } else { truncated = true }
                 }
             }
+            if usedLabel { continue }
             let childName = ["AXTable", "AXOutline", "AXList"].contains(role) ? kAXVisibleChildrenAttribute : kAXChildrenAttribute
-            let remaining = max(0, 750 - visited - stack.count)
+            let remaining = max(0, nodeBudget - visited - stack.count)
             var childCount: CFIndex = 0
             if remaining > 0, AXUIElementGetAttributeValueCount(element, childName as CFString, &childCount) == .success {
                 let requested = min(childCount, remaining)
@@ -89,8 +121,10 @@ enum AccessibilitySnapshotCollector {
             occluders.contains { $0.intersects(screenRect(item)) }
         }
         if result.contains(where: overlaps) {
+            // Match the captured image's density so the two can be compared pixel by pixel.
+            let nominalCapture = CGFloat(capturedImage.width) <= displayBounds.width * 1.05
             let windowImage = CGWindowListCreateImage(displayBounds, .optionIncludingWindow, windowID,
-                                                      [.boundsIgnoreFraming, .bestResolution])
+                                                      [.boundsIgnoreFraming, nominalCapture ? .nominalResolution : .bestResolution])
             let verificationStart = Date()
             var remainingPixels = 2_000_000
             result = result.filter { item in
@@ -106,6 +140,15 @@ enum AccessibilitySnapshotCollector {
         guard let currentWindows = windowList(app), currentWindows.contains(where: { CFEqual($0, window) }),
               rect(window) == initialBounds, (attribute(window, kAXTitleAttribute) as? String) == title else { return nil }
         Log.recordLatency("capture.accessibility_snapshot", valueMs: Date().timeIntervalSince(start)*1000, category: .capture)
+        if outputScale > 0, abs(outputScale - 1) > 0.0001 {
+            result = result.map { item in
+                AccessibilitySnapshot.Element(
+                    text: item.text,
+                    bounds: CGRect(x: item.bounds.minX * outputScale, y: item.bounds.minY * outputScale,
+                                   width: item.bounds.width * outputScale, height: item.bounds.height * outputScale),
+                    precise: item.precise)
+            }
+        }
         return AccessibilitySnapshot(capturedAt: capturedAt, elements: result, truncated: truncated)
     }
     private static func visibleText(_ element: AXUIElement) -> String? {
@@ -134,7 +177,7 @@ enum AccessibilitySnapshotCollector {
         var geometries: [CGRect?] = []
         var titles: [String?] = []
         for window in windows {
-            guard Date().timeIntervalSince(startedAt) < 0.06 else { return nil }
+            guard Date().timeIntervalSince(startedAt) < timeBudget else { return nil }
             geometries.append(rect(window))
             titles.append(attribute(window, kAXTitleAttribute) as? String)
         }
@@ -152,5 +195,29 @@ enum AccessibilitySnapshotCollector {
         var point = CGPoint.zero; var size = CGSize.zero
         guard AXValueGetValue(p as! AXValue, .cgPoint, &point), AXValueGetValue(s as! AXValue, .cgSize, &size) else { return nil }
         return CGRect(origin: point, size: size)
+    }
+}
+
+
+/// Chromium browsers and Electron apps build their accessibility tree only when an
+/// assistive client asks for it. Asked once per process; nothing is read here.
+enum AccessibilityTreeEnabler {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var handledPIDs = Set<pid_t>()
+
+    static func enableIfNeeded(app: AXUIElement, pid: pid_t, bundleID: String?) {
+        lock.lock()
+        let isNew = handledPIDs.insert(pid).inserted
+        if handledPIDs.count > 512 { handledPIDs = [pid] }
+        lock.unlock()
+        guard isNew, requiresManualAccessibility(pid: pid, bundleID: bundleID) else { return }
+        BrowserURLExtractor.enableAccessibilityIfNeeded(app)
+    }
+
+    static func requiresManualAccessibility(pid: pid_t, bundleID: String?) -> Bool {
+        if let bundleID, BrowserURLExtractor.isChromiumBrowser(bundleID) { return true }
+        guard let bundleURL = NSRunningApplication(processIdentifier: pid)?.bundleURL else { return false }
+        let electron = bundleURL.appendingPathComponent("Contents/Frameworks/Electron Framework.framework")
+        return FileManager.default.fileExists(atPath: electron.path)
     }
 }

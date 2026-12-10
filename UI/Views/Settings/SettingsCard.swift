@@ -64,7 +64,7 @@ struct ModernSettingsCard<Content: View>: View {
                 }
                 .frame(width: 18, height: 16, alignment: .center)
 
-                Text(title)
+                Text(LocalizedStringKey(title))
                     .font(.retraceBodyBold)
                     .foregroundColor(dangerous ? .retraceDanger : .retracePrimary)
 
@@ -77,7 +77,7 @@ struct ModernSettingsCard<Content: View>: View {
                             .foregroundColor(.white.opacity(0.5))
                     }
                     .buttonStyle(.plain)
-                    .help(trailingActionTooltip ?? "")
+                    .help(LocalizedStringKey(trailingActionTooltip ?? ""))
                 }
             }
 
@@ -159,12 +159,12 @@ struct ModernToggleRow: View {
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
-                    Text(title)
+                    Text(LocalizedStringKey(title))
                         .font(.retraceCalloutMedium)
                         .foregroundColor(disabled ? .retraceSecondary : .retracePrimary)
 
                     if let badge = badge {
-                        Text(badge)
+                        Text(LocalizedStringKey(badge))
                             .font(.retraceTinyBold)
                             .foregroundColor(.white)
                             .padding(.horizontal, 8)
@@ -174,7 +174,7 @@ struct ModernToggleRow: View {
                     }
                 }
 
-                Text(subtitle)
+                Text(LocalizedStringKey(subtitle))
                     .font(.retraceCaption2)
                     .foregroundColor(.retraceSecondary)
             }
@@ -197,7 +197,7 @@ struct ModernShortcutRow: View {
 
     var body: some View {
         HStack {
-            Text(label)
+            Text(LocalizedStringKey(label))
                 .font(.retraceCalloutMedium)
                 .foregroundColor(.retracePrimary)
 
@@ -224,7 +224,7 @@ struct ModernPermissionRow: View {
 
     var body: some View {
         HStack {
-            Text(label)
+            Text(LocalizedStringKey(label))
                 .font(.retraceCalloutMedium)
                 .foregroundColor(.retracePrimary)
 

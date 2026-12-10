@@ -815,6 +815,45 @@ public enum MemoryLedger {
     /// write rates, where dropping telemetry beats killing the process.
     private static let pendingWriteDepthLimit = 256
     private static let summaryLoggingDefaultsKey = "retrace.debug.memoryLedgerSummaryLoggingEnabled"
+    private static let enabledDefaultsKey = "retrace.debug.memoryLedgerEnabled"
+
+    // MARK: Enablement
+
+    // The ledger is diagnostics. Unless it is on, every write returns at once and residual claims report
+    // nothing, so normal recording pays no task, actor hop or bookkeeping for it. It is on while live
+    // diagnostics are shown (the System Monitor), when either debug default is set, or when a test sets
+    // `isEnabled`.
+    private static let enablementLock = NSLock()
+    private static var enabledOverride: Bool?
+    private static var liveDiagnosticsActive = false
+    private static let enabledByDefaults: Bool = {
+        let defaults = UserDefaults.standard
+        return defaults.bool(forKey: enabledDefaultsKey) || defaults.bool(forKey: summaryLoggingDefaultsKey)
+    }()
+
+    /// Whether ledger writes are recorded. Setting it overrides the automatic choice (tests, debugging).
+    public static var isEnabled: Bool {
+        get {
+            enablementLock.lock()
+            defer { enablementLock.unlock() }
+            return enabledOverride ?? (enabledByDefaults || liveDiagnosticsActive)
+        }
+        set {
+            enablementLock.lock()
+            enabledOverride = newValue
+            enablementLock.unlock()
+        }
+    }
+
+    /// Turns recording on while a live diagnostics view (the System Monitor) is visible. Components report
+    /// again as they next update, so the breakdown fills in while the view stays open.
+    public static func setLiveDiagnosticsActive(_ active: Bool) {
+        enablementLock.lock()
+        liveDiagnosticsActive = active
+        enablementLock.unlock()
+    }
+
+    private static let disabledResidualEpoch = ResidualEpoch(id: 0)
 
     public struct ResidualEpoch: Sendable {
         fileprivate let id: UInt64
@@ -876,13 +915,15 @@ public enum MemoryLedger {
         ownerFunction: String,
         candidateConcurrentFunctions: [String] = []
     ) async -> ResidualEpoch {
-        await store.beginResidualEpoch(
+        guard isEnabled else { return disabledResidualEpoch }
+        return await store.beginResidualEpoch(
             ownerFunction: ownerFunction,
             candidateConcurrentFunctions: candidateConcurrentFunctions
         )
     }
 
     public static func endResidualEpoch(_ epoch: ResidualEpoch) async {
+        guard epoch.id != disabledResidualEpoch.id else { return }
         await store.endResidualEpoch(epoch)
     }
 
@@ -890,7 +931,10 @@ public enum MemoryLedger {
         epoch: ResidualEpoch,
         requestedBytes: Int64? = nil
     ) async -> ResidualClaim {
-        await store.claimCurrentUnattributed(
+        guard isEnabled, epoch.id != disabledResidualEpoch.id else {
+            return ResidualClaim(target: .none, bytes: 0, activeConcurrentFunctions: [], processSnapshotGeneration: 0)
+        }
+        return await store.claimCurrentUnattributed(
             epoch: epoch,
             requestedBytes: requestedBytes
         )
@@ -1020,7 +1064,7 @@ public enum MemoryLedger {
         category: ComponentCategory = .explicit,
         countsTowardTrackedMemory: Bool = true
     ) {
-        guard !tag.isEmpty else { return }
+        guard !tag.isEmpty, isEnabled else { return }
         enqueueDroppablePendingWrite {
             await store.set(
                 tag: tag,
@@ -1047,7 +1091,7 @@ public enum MemoryLedger {
         category: ComponentCategory = .explicit,
         countsTowardTrackedMemory: Bool = true
     ) async {
-        guard !tag.isEmpty else { return }
+        guard !tag.isEmpty, isEnabled else { return }
         let task = enqueuePendingWrite {
             await store.set(
                 tag: tag,
@@ -1096,6 +1140,7 @@ public enum MemoryLedger {
         internalBytes: UInt64?,
         compressedBytes: UInt64?
     ) {
+        guard isEnabled else { return }
         enqueueDroppablePendingWrite {
             await store.setProcessSnapshot(
                 footprintBytes: footprintBytes,
@@ -1112,6 +1157,7 @@ public enum MemoryLedger {
         internalBytes: UInt64?,
         compressedBytes: UInt64?
     ) async {
+        guard isEnabled else { return }
         let task = enqueuePendingWrite {
             await store.setProcessSnapshot(
                 footprintBytes: footprintBytes,
@@ -1130,6 +1176,7 @@ public enum MemoryLedger {
         minIntervalSeconds: TimeInterval = 30,
         force: Bool = false
     ) {
+        guard isEnabled else { return }
         enqueueDroppablePendingWrite {
             await store.emitSummaryIfNeeded(
                 reason: reason,
@@ -1146,6 +1193,7 @@ public enum MemoryLedger {
         minIntervalSeconds: TimeInterval = 30,
         force: Bool = false
     ) async {
+        guard isEnabled else { return }
         let task = enqueuePendingWrite {
             await store.emitSummaryIfNeeded(
                 reason: reason,

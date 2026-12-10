@@ -144,7 +144,7 @@ extension SettingsView {
                 }
                 .frame(width: 32, height: 32)
 
-                Text(tab.rawValue)
+                Text(LocalizedStringKey(tab.rawValue))
                     .font(isSelected ? .retraceCalloutBold : .retraceCalloutMedium)
                     .foregroundColor(isSelected ? .retracePrimary : .retraceSecondary)
 
@@ -352,11 +352,11 @@ extension SettingsView {
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(shellViewModel.selectedTab.rawValue)
+                    Text(LocalizedStringKey(shellViewModel.selectedTab.rawValue))
                         .font(.retraceMediumNumber)
                         .foregroundColor(.retracePrimary)
 
-                    Text(shellViewModel.selectedTab.description)
+                    Text(LocalizedStringKey(shellViewModel.selectedTab.description))
                         .font(.retraceCaptionMedium)
                         .foregroundColor(.retraceSecondary)
                 }

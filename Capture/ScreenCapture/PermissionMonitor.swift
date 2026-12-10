@@ -15,6 +15,15 @@ public actor PermissionMonitor {
 
     private var isMonitoring = false
     private var monitorTask: Task<Void, Never>?
+    /// Observers that ask for a check when an app is activated (for example on returning from System Settings).
+    private var activationObservers: [NSObjectProtocol] = []
+    private var lastEventDrivenCheck: Date?
+
+    /// Fallback poll. Revocations are also caught when an app is activated and when a capture fails, so this
+    /// only covers what those miss.
+    private static let fallbackCheckInterval: Duration = .seconds(60)
+    /// Event-driven checks closer together than this are merged into one.
+    private static let minimumEventCheckSpacing: TimeInterval = 2
     private var lastAccessibilityStatus = false
     private var lastScreenRecordingStatus = false
     private var lastListenEventAccessStatus = false
@@ -45,7 +54,7 @@ public actor PermissionMonitor {
     // MARK: - Permission Checking (Safe Wrappers)
 
     /// Check accessibility permission without prompting
-    /// Returns cached value for performance - updated every 2 seconds by monitor
+    /// Returns cached value for performance - refreshed by the monitor's checks
     public nonisolated func hasAccessibilityPermission() -> Bool {
         // If we have a cached status, use it (fast path)
         if _hasCachedStatus {
@@ -60,7 +69,7 @@ public actor PermissionMonitor {
     }
 
     /// Check screen recording permission
-    /// Returns cached value for performance - updated every 2 seconds by monitor
+    /// Returns cached value for performance - refreshed by the monitor's checks
     public nonisolated func hasScreenRecordingPermission() -> Bool {
         // If we have a cached status, use it (fast path)
         if _hasCachedStatus {
@@ -210,7 +219,7 @@ public actor PermissionMonitor {
     // MARK: - Monitoring
 
     /// Start monitoring for permission changes
-    /// Polls every few seconds to detect if user revokes permissions
+    /// Checks on app activation, after capture failures and once a minute to detect revoked permissions
     public func startMonitoring() {
         guard !isMonitoring else { return }
 
@@ -235,16 +244,32 @@ public actor PermissionMonitor {
         )
 
         monitorTask = Task { [weak self] in
-            // Check every 2 seconds
-            let checkInterval: UInt64 = 2_000_000_000
-
             while !Task.isCancelled {
-                try? await Task.sleep(for: .nanoseconds(Int64(checkInterval)), clock: .continuous)
+                try? await Task.sleep(for: Self.fallbackCheckInterval, clock: .continuous)
                 guard !Task.isCancelled else { break }
 
                 await self?.checkPermissionChanges()
             }
         }
+
+        // Permissions are usually revoked in System Settings, so look again whenever an app comes to the front.
+        let requestCheck: @Sendable (Notification) -> Void = { [weak self] _ in
+            self?.requestCheck()
+        }
+        activationObservers = [
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didActivateApplicationNotification,
+                object: nil,
+                queue: nil,
+                using: requestCheck
+            ),
+            NotificationCenter.default.addObserver(
+                forName: NSApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: nil,
+                using: requestCheck
+            )
+        ]
     }
 
     /// Stop monitoring for permission changes
@@ -252,7 +277,28 @@ public actor PermissionMonitor {
         isMonitoring = false
         monitorTask?.cancel()
         monitorTask = nil
+        for observer in activationObservers {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            NotificationCenter.default.removeObserver(observer)
+        }
+        activationObservers.removeAll()
         Log.info("[PermissionMonitor] Stopped permission monitoring", category: .capture)
+    }
+
+    /// Asks for a permission check soon, for example after a capture failed. Requests closer together than
+    /// two seconds are merged; nothing happens while monitoring is off.
+    public nonisolated func requestCheck() {
+        Task { await self.checkFromEvent() }
+    }
+
+    private func checkFromEvent() async {
+        guard isMonitoring else { return }
+        let now = Date()
+        if let lastEventDrivenCheck, now.timeIntervalSince(lastEventDrivenCheck) < Self.minimumEventCheckSpacing {
+            return
+        }
+        lastEventDrivenCheck = now
+        await checkPermissionChanges()
     }
 
     /// Check if permissions have changed and notify if revoked

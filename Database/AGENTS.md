@@ -36,8 +36,9 @@ Database/
 │   ├── V19_FrameEncodedAt.swift
 │   ├── V20_PartialProcessingStatusIndex.swift # Exclude OCR-completed frames from status index
 │   ├── V21_MultiDisplaySupport.swift # Display metadata and frame focus
-│   └── V22_FrameEmbeddings.swift # Semantic vectors, cleanup triggers and legacy Dev index repair
-├── Queries/                  # Includes DisplayQueries.swift and FrameOCRRegionQueries.swift
+│   ├── V22_FrameEmbeddings.swift # Semantic vectors, cleanup triggers and legacy Dev index repair
+│   └── V23_FrameMediaKind.swift # frame.mediaKind ('video'|'still'|'none') and frame.stillPath, partial still indexes
+├── Queries/                  # Includes DisplayQueries.swift, FrameOCRRegionQueries.swift, StorageCapQueries.swift, CJKSearchIndexQueries.swift and StillFrameQueries.swift
 │   ├── FrameQueries.swift     # Frame CRUD operations
 │   ├── SegmentQueries.swift   # Segment CRUD operations
 │   ├── DailyMetricsQueries.swift # Metric events and local-day counts, with optional exact timestamp bounds
@@ -46,6 +47,7 @@ Database/
 └── Tests/                    # Real SQLite production V21 and legacy embedding V20 upgrade coverage
     ├── AsyncQueuePipelineTests.swift
     ├── RetentionVideoDeletionTests.swift # Real migrated SQLite retention guards and injected failure
+    ├── StorageCapPurgeTests.swift # Incremental auto-vacuum, pixel purge that keeps text, segment file name lookup
     ├── DatabaseManagerTests.swift
     ├── SQLiteReadSafetyTests.swift # Text-buffer lifetime, missing/error distinction and bounded lock retries
     ├── EdgeCaseTests.swift
@@ -705,3 +707,34 @@ Capture-time AX: `Queries/AccessibilitySnapshotQueries.swift` owns the idempoten
 `Queries/FrameOCRRegionQueries.swift` owns the idempotent `frame_ocr_regions` auxiliary table (16 KiB/16-window bound, version 2 envelope) and explicit delete trigger. Native frame, AX reference, and OCR geometry inserts commit atomically. Geometry survives OCR completion for deterministic replay, but is deleted with its frame even when foreign keys are disabled. Absent/malformed geometry and the old fragment-array format use legacy OCR; an empty versioned window list means no eligible application windows. Ordered overlapping bounds round-trip without losing ownership order. `Tests/FrameOCRRegionTests.swift` exercises real SQLite round trips and deletion. `window_ocr` daily metrics contain aggregate counts/timing only.
 
 V22 creates embeddings after production V20/V21. Its idempotent DDL retains existing Dev vectors, and repairs the recognizable full processing-status index left by unreleased embedding-V20 databases. Upgrade tests cover production V21, legacy embedding V20, preserved history/vectors and repeat application.
+
+### Storage cap and free pages
+
+- New databases use `PRAGMA auto_vacuum=INCREMENTAL` (first initialization pragma, before any table exists); `cache_size` is 16 MB. Existing databases keep their mode: `reclaimFreePages(convertWithVacuum:)` runs `PRAGMA incremental_vacuum` in incremental mode and converts an older database with one full `VACUUM` only when asked (retention does so only after bulk deletions).
+- `Queries/StorageCapQueries.swift` serves the storage cap. A pixel purge deletes the `video` row and sets its frames' `videoId`/`videoFrameIndex` to NULL in one transaction, keeping nodes, search entries, tags and comments. It only applies to finalized videos whose frames are final (OCR completed 2, failed 3, or rewrite completed 7, and no queued rewrite); otherwise it changes nothing and returns false. A frame with NULL `videoId` has no pixels; OCR reprocessing refuses it so its kept text is never erased.
+- Segment file names are capture timestamps unrelated to `video.id`: resolve them with `videoIDs(forSegmentFileName:)` (whole-name match, wildcard characters rejected), never by treating the name as a row ID.
+
+### CJK search column
+
+- `searchRanking` has a fourth FTS5 column, `cjk`, holding CJK text as overlapping bigrams (`Shared/CJKSearchText.swift`), so unspaced Chinese, Japanese and Korean words match with the stock `unicode61` tokenizer. No custom tokenizer is registered, so SQLCipher and plain SQLite read the same file. Text without CJK leaves the column NULL.
+- `Queries/CJKSearchIndexQueries.swift` adds the column after the numbered migrations, like the other auxiliary schemas (`DatabaseManager.initialize`). A library without it is rebuilt once in a SAVEPOINT: a new table with the same tokenizer, every row copied with its rowid and its bigrams computed by a temporary SQL function, then swapped in. On a large library this one-time rebuild takes a while at first launch. Older app versions name their columns on insert and keep working with the four-column table.
+- `FTSQueries.indexFrame` writes the shadow text from the main and chrome text; `DocumentQueries.update` recomputes it so rewritten (redacted) text does not stay searchable through the bigrams. Tests that build a schema with `MigrationRunner` alone must also call `CJKSearchIndexQueries.ensureSchema`.
+- `Tests/CJKSearchIndexTests.swift` runs real Vision OCR of rendered Chinese into real SQLite: 微信, 硬盘 and 性能优化 match without spaces, reversed and unrelated words do not, mixed Chinese and Latin queries work with phrases, OR and exclusions, Latin prefix/phrase/exclusion results and bm25 ranks equal the pre-CJK query shape, and a three-column library is rebuilt in place.
+- `textSourceSplit`, `captureTriggerCounts` and batched `mouseClickCapture` (`{trigger, outcome, count}`) are count-only daily metric types; `mouseClickCapture` stays out of feedback exports.
+
+### Frame media kinds and still frames
+
+- V23 adds `frame.mediaKind TEXT NOT NULL DEFAULT 'video'` (`video`, `still`, `none`) and `frame.stillPath TEXT` (relative to the storage root, `stills/YYYY-MM-DD/<frameID>.heic`), with partial indexes `idx_frame_still_createdat` and `idx_frame_still_path`. Existing rows stay `video`. `FrameQueries` inserts and reads both columns (`FrameReference`, `FrameVideoInfo`); a non-video insert binds NULL `videoId` and `videoFrameIndex`.
+- `Queries/StillFrameQueries.swift` holds the still bookkeeping. A frame is final when completed (2) without a pending rewrite, failed (3) or rewrite completed (7). Every change is conditional on the row still pointing at the file the caller saw: `setStillLocation` (status 4 to 0), `markTextOnlyFrameReadable`, `markPixelsUnavailable`; recovery lists (`unwrittenStillFrames`, `textOnlyFramesLeftUnreadable`); `compactionCandidates` and `commitCompaction` (one `BEGIN IMMEDIATE` transaction inserts the video and moves every frame, or rolls back and returns nil if any frame changed); `stillPixelCandidates`, `releaseStillPixels` (final frames drop the path and become `none`; the paths no frame points at are returned) and `expiredVideoCandidates` for pixel retention and the cap; reference checks (`isStillPathReferenced`, `referencedStillPaths`, 400 per statement).
+- `StorageCapQueries.purge` also sets `mediaKind = 'none'`, and `purgeCandidates` returns each video's oldest frame time so the cap can merge videos and stills by age.
+- Daily metric types `storageModeChanged`, `pixelRetentionExpired` and `stillCompaction` are count-only.
+
+### Agent SQL views
+
+- `AgentSQLEngine.swift` serves `retrace sql` and the MCP `sql` tool over one read-only connection from `SQLiteReadOnlyConnectionFactory.makeAgentConnection` (`ReadConnectionSupport.swift`; SQLCipher key from the Keychain when `encryptionEnabled`, or passed explicitly in tests). Its `prepare` closure registers `retrace_app_name(bundleID)` and creates TEMP views before `PRAGMA query_only`: inner views with a random per-connection suffix read the base tables, and the public `agent_frames`, `agent_text` and `agent_apps` select from them.
+- The authorizer allows SELECT, recursive CTEs, functions other than `load_extension`, `readfile`, `sqlcipher_*` and similar, reads of the public and inner views, and base-table reads only from inside an inner view and only of the columns in `AgentSQLAuthorizer.baseColumns` (never `stillPath`, `video` or `node`). Column-less reads (count(*), EXISTS) are reported with the name as written: allowed for the views, CTEs and table-valued functions, denied for any table or view in the main or temp schema (names re-read before each statement), `sqlite_*`, `pragma_*` and `dbstat`. The inner-view joins carry `s.bundleID IS s.bundleID` and `c.c0 IS c.c0` so a flattened join through a rowid never turns into such a read. `SQLITE_LIMIT_ATTACHED` is 0; one statement only; no EXPLAIN; `sqlite3_stmt_readonly` must hold.
+- Limits (`AgentSQLLimits.standard`): 2 s per statement through the progress handler, 1,000 rows and 4 MiB of values (truncation is reported, not an error), 64 KiB of SQL. Errors are scrubbed of the inner view names.
+- Views leave out hidden segments (tag `hidden`) and frames with `rewritePurpose = 'deletion'`. `textStatus`: `final` for status 2 without a pending rewrite or 7, `redacting` for 2 with a rewrite pending, 5 or 6, `failed` for 3 or 8, else `pending`. `agent_text` is the indexed (already protected) text.
+- `frame.textSource` (`ocr`, `accessibility`, `merged`) is added by `FrameQueries.ensureTextSourceColumn` during `DatabaseManager.initialize`, like the other auxiliary schemas (not a numbered migration), and written by `DatabaseManager.setFrameTextSource`. Rows indexed before it read NULL.
+- `Tests`: the App target's `CLISQLTests` runs the engine against real SQLite and SQLCipher files.
+- Daily metric types `agentMCPRequest` and `agentSQLQuery` (`{surface, tool?, outcome, count}`), `agentAccessAction` (`{action, source}`) and `settingsValueChanged` (`{settingKey, value, source}`) are count-only or fixed values.

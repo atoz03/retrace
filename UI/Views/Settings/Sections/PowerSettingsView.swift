@@ -21,6 +21,7 @@ extension SettingsView {
                 .frame(height: 0)
                 .id(Self.powerOCRCardAnchorID)
             ocrProcessingCard
+            ocrLanguagesCard
             if smarterSearchEnabled {
                 ModernSettingsCard(title: "Smarter Search preparation", icon: "sparkle.magnifyingglass") {
                     Text("The OCR controls above also govern embedding preparation: pausing OCR pauses embeddings, plugged-in-only queues both on battery, and Low Power Mode delays both when selected. Efficiency and Light processing levels also add pauses between embedding batches. Existing indexed search remains available while preparation is paused.")
@@ -769,6 +770,11 @@ extension SettingsView {
         ocrAppFilterMode = SettingsDefaults.ocrAppFilterMode
         ocrFilteredAppsString = SettingsDefaults.ocrFilteredApps
         autoMaxOCR = SettingsDefaults.autoMaxOCR
+        if ocrRecognitionLanguagesRaw != SettingsDefaults.ocrRecognitionLanguages {
+            ocrRecognitionLanguagesRaw = SettingsDefaults.ocrRecognitionLanguages
+            showOCRLanguagesRestartNote = true
+        }
+        ocrLanguagesDraft = SettingsDefaults.ocrRecognitionLanguages
         notifyPowerSettingsChanged()
     }
 

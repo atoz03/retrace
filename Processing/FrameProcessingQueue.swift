@@ -490,6 +490,8 @@ public actor FrameProcessingQueue {
     private let storage: StorageProtocol
     private let processing: ProcessingProtocol
     private let search: SearchProtocol
+    /// Just-captured frames handed over in memory; nil reads every frame from the journal or video.
+    private let capturedFrameCache: RecentCapturedFrameCache?
 
     /// Defaults to the real master key; tests supply their fixture key without Keychain access.
     private let appWideSecretProvider: @Sendable () -> String?
@@ -498,6 +500,14 @@ public actor FrameProcessingQueue {
     private var workers: [Task<Void, Never>] = []
     private var isRunning = false
     private var memoryReportTask: Task<Void, Never>?
+    /// Workers parked on an empty queue. An enqueue resumes them; otherwise they look again after
+    /// `idleQueueFallbackPollNs`, which catches work added without going through `enqueue`.
+    private var idleWorkerWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    /// Bumped by every enqueue, so a worker that found the queue empty just before an enqueue does not park.
+    private var workSignalGeneration: UInt64 = 0
+    private static let idleQueueFallbackPollNs: Int64 = 30_000_000_000
+    /// How often the memory report checks whether the memory ledger was turned on, while it is off.
+    private static let memoryReportDisabledRecheckNs: Int64 = 60_000_000_000
 
     // Statistics
     private var totalProcessed: Int = 0
@@ -573,6 +583,7 @@ public actor FrameProcessingQueue {
         processing: ProcessingProtocol,
         search: SearchProtocol,
         config: ProcessingQueueConfig = .default,
+        capturedFrameCache: RecentCapturedFrameCache? = nil,
         appWideSecretProvider: @escaping @Sendable () -> String? = {
             ReversibleOCRScrambler.currentAppWideSecret()
         }
@@ -582,6 +593,7 @@ public actor FrameProcessingQueue {
         self.processing = processing
         self.search = search
         self.config = config
+        self.capturedFrameCache = capturedFrameCache
         self.appWideSecretProvider = appWideSecretProvider
     }
 
@@ -1000,6 +1012,7 @@ public actor FrameProcessingQueue {
     public func enqueue(frameID: Int64, priority: Int = 0) async throws {
         try await databaseManager.enqueueFrameForProcessing(frameID: frameID, priority: priority)
         currentQueueDepth += 1
+        signalWorkAvailable()
         // Log.info("[Queue-DIAG] Successfully enqueued frame \(frameID), local depth: \(currentQueueDepth), isRunning: \(isRunning)", category: .processing)
     }
 
@@ -1008,7 +1021,44 @@ public actor FrameProcessingQueue {
         guard !frameIDs.isEmpty else { return }
         try await databaseManager.enqueueFramesForProcessing(frameIDs: frameIDs, priority: priority)
         currentQueueDepth += frameIDs.count
+        signalWorkAvailable()
     }
+
+    /// Wakes every worker parked on an empty queue.
+    private func signalWorkAvailable() {
+        workSignalGeneration &+= 1
+        let waiters = idleWorkerWaiters
+        idleWorkerWaiters.removeAll()
+        for continuation in waiters.values {
+            continuation.resume()
+        }
+    }
+
+    /// Parks a worker until an enqueue or the fallback timeout, unless an enqueue happened since
+    /// `generation` was read (the worker then looks at the queue again straight away).
+    private func waitForQueuedWork(unlessSignaledSince generation: UInt64) async {
+        guard workSignalGeneration == generation, !Task.isCancelled else { return }
+        let waiterID = UUID()
+        let timeout = Task { [weak self] in
+            try? await Task.sleep(for: .nanoseconds(Self.idleQueueFallbackPollNs), clock: .continuous)
+            await self?.resumeIdleWorker(waiterID)
+        }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                idleWorkerWaiters[waiterID] = continuation
+            }
+        } onCancel: {
+            Task { await self.resumeIdleWorker(waiterID) }
+        }
+        timeout.cancel()
+    }
+
+    private func resumeIdleWorker(_ waiterID: UUID) {
+        idleWorkerWaiters.removeValue(forKey: waiterID)?.resume()
+    }
+
+    /// Workers currently parked on an empty queue (for tests).
+    var parkedWorkerCount: Int { idleWorkerWaiters.count }
 
     /// Dequeue the next frame for processing
     private func dequeue() async throws -> QueuedFrame? {
@@ -1076,6 +1126,8 @@ public actor FrameProcessingQueue {
         for worker in workers {
             worker.cancel()
         }
+        // Parked workers resume, see the cancellation and stop.
+        signalWorkAvailable()
 
         workers.removeAll()
         memoryReportTask?.cancel()
@@ -1140,9 +1192,11 @@ public actor FrameProcessingQueue {
 
             do {
                 // Try to dequeue a frame
+                let signalGenerationBeforeDequeue = workSignalGeneration
                 guard let queuedFrame = try await dequeue() else {
-                    // Queue empty - wait before polling again
-                    try await Task.sleep(for: .nanoseconds(Int64(100_000_000)), clock: .continuous) // 100ms
+                    // Queue empty: park until the next enqueue (or the fallback poll) instead of polling.
+                    await waitForQueuedWork(unlessSignaledSince: signalGenerationBeforeDequeue)
+                    try Task.checkCancellation()
                     continue
                 }
 
@@ -1235,14 +1289,39 @@ public actor FrameProcessingQueue {
             return .skippedByAppFilter
         }
 
-        // Get video segment for dimensions (needed for node insertion)
-        guard let videoSegment = try await databaseManager.getVideoSegment(id: frameRef.videoID) else {
-            Log.error("[Queue-DIAG] Video segment \(frameRef.videoID.value) not found!", category: .processing)
-            throw DatabaseError.queryFailed(query: "getVideoSegment", underlying: "Video segment \(frameRef.videoID) not found")
+        // Frame dimensions (needed for node insertion) and where its pixels are read from.
+        let videoSegment: VideoSegment
+        let actualSegmentID: VideoSegmentID
+        if frameRef.mediaKind == .video {
+            guard let segment = try await databaseManager.getVideoSegment(id: frameRef.videoID) else {
+                Log.error("[Queue-DIAG] Video segment \(frameRef.videoID.value) not found!", category: .processing)
+                throw DatabaseError.queryFailed(query: "getVideoSegment", underlying: "Video segment \(frameRef.videoID) not found")
+            }
+            videoSegment = segment
+            // Resolve segment ID encoded in the video file path (WAL and storage use this ID).
+            actualSegmentID = try parseActualSegmentID(from: segment.relativePath)
+        } else {
+            // Still and text-only frames: the in-memory capture or the HEIC still, read at capture time.
+            guard let size = await pixelSizeOfUnencodedFrame(frameID: frameID, frameRef: frameRef) else {
+                if frameRef.mediaKind == .still {
+                    try? await databaseManager.markStillPixelsUnavailable(frameID: frameID)
+                }
+                try await updateFrameProcessingStatus(frameID, status: .failed)
+                Log.warning("[Queue] Frame \(frameID) has no pixels left to read (still or text-only frame)", category: .processing)
+                return .success
+            }
+            videoSegment = VideoSegment(
+                id: VideoSegmentID(value: 0),
+                startTime: frameRef.timestamp,
+                endTime: frameRef.timestamp,
+                frameCount: 1,
+                fileSizeBytes: 0,
+                relativePath: frameRef.stillPath ?? "",
+                width: size.width,
+                height: size.height
+            )
+            actualSegmentID = VideoSegmentID(value: 0)
         }
-
-        // Resolve segment ID encoded in the video file path (WAL and storage use this ID).
-        let actualSegmentID = try parseActualSegmentID(from: videoSegment.relativePath)
         let ocrStageResult = try await performOCRStage(
             frameID: frameID,
             frameRef: frameRef,
@@ -1250,7 +1329,7 @@ public actor FrameProcessingQueue {
             videoSegment: videoSegment,
             actualSegmentID: actualSegmentID
         )
-        let ocrStage: OCRStageOutput
+        var ocrStage: OCRStageOutput
         switch ocrStageResult {
         case .deferred:
             return .deferredSourceNotReady
@@ -1260,10 +1339,34 @@ public actor FrameProcessingQueue {
             ocrStage = stage
         }
 
-        let phraseRedactionResult = try applyPhraseLevelRedaction(
+        var phraseRedactionResult = try applyPhraseLevelRedaction(
             to: ocrStage.extractedText,
             actualFrameID: frameID
         )
+        if !phraseRedactionResult.redactedCombinedNodeOrders.isEmpty, ocrStage.extractedText.textSource != .ocr,
+           frameRef.mediaKind != .none {
+            // Redaction is burned into the pixels at node bounds, so those bounds must
+            // come from the pixels: read this frame again with OCR for every window.
+            switch try await performOCRStage(
+                frameID: frameID,
+                frameRef: frameRef,
+                frameWithInfo: frameWithInfo,
+                videoSegment: videoSegment,
+                actualSegmentID: actualSegmentID,
+                requireOCRGeometry: true
+            ) {
+            case .deferred:
+                return .deferredSourceNotReady
+            case .failedPermanently:
+                return .success
+            case .ready(let stage):
+                ocrStage = stage
+            }
+            phraseRedactionResult = try applyPhraseLevelRedaction(
+                to: ocrStage.extractedText,
+                actualFrameID: frameID
+            )
+        }
         let indexedText = phraseRedactionResult.sanitizedText
         let hasRedactedNodes = !phraseRedactionResult.redactedCombinedNodeOrders.isEmpty
 
@@ -1272,6 +1375,8 @@ public actor FrameProcessingQueue {
             segmentId: frameRef.segmentID.value,
             frameId: frameID
         )
+        // Agent SQL reports where the text came from; failing to record it must not fail the frame.
+        try? await databaseManager.setFrameTextSource(frameID: frameID, textSource: indexedText.textSource.rawValue)
 
         // Insert OCR nodes for both main and chrome regions so any FTS hit can be highlighted.
         let hasAnyOCRRegions = !indexedText.regions.isEmpty || !indexedText.chromeRegions.isEmpty
@@ -1334,6 +1439,12 @@ public actor FrameProcessingQueue {
 
         if phraseRedactionResult.redactedCombinedNodeOrders.isEmpty {
             try await updateFrameProcessingStatus(frameID, status: .completed)
+        } else if frameRef.mediaKind == .still, let stillPath = frameRef.stillPath {
+            // A still is one file: burn the redaction in now, before the frame becomes final.
+            try await rewriteStillForRedaction(frameID: frameID, stillPath: stillPath)
+        } else if frameRef.mediaKind == .none {
+            // No pixels to rewrite; the matched text is already stored protected with its nodes.
+            try await databaseManager.completeStillRedactionRewrite(frameID: frameID)
         } else {
             try await updateFrameProcessingStatus(
                 frameID,
@@ -1349,11 +1460,50 @@ public actor FrameProcessingQueue {
 
         // Video rewrites run only on finalized segments. Defer the actual rewrite
         // until OCR has quiesced for the whole video so we only re-encode once.
-        if frameWithInfo.videoInfo?.isVideoFinalized ?? true {
+        if frameRef.mediaKind == .video, frameWithInfo.videoInfo?.isVideoFinalized ?? true {
             _ = try? await processPendingRewrites(for: frameRef.videoID.value)
         }
 
         return .success
+    }
+
+    /// Pixel size of a still or text-only frame: the in-memory capture, else the still file's header.
+    private func pixelSizeOfUnencodedFrame(frameID: Int64, frameRef: FrameReference) async -> (width: Int, height: Int)? {
+        if let size = capturedFrameCache?.pixelSize(frameID: frameID) { return size }
+        guard frameRef.mediaKind == .still, let stillPath = frameRef.stillPath else { return nil }
+        let root = await storage.getStorageDirectory()
+        guard let url = try? StillFrameCodec.fileURL(relativePath: stillPath, storageRoot: root) else { return nil }
+        return StillFrameCodec.pixelSize(at: url)
+    }
+
+    /// Burns a still frame's protected OCR regions into its HEIC file (scrambled, or blacked out for permanent
+    /// nodes), then makes the frame final. Without the master key for scrambled nodes the frame stays pending.
+    private func rewriteStillForRedaction(frameID: Int64, stillPath: String) async throws {
+        let targets = try await databaseManager.getNodeRedactionTargets(frameID: frameID)
+        guard !targets.isEmpty else {
+            try await updateFrameProcessingStatus(frameID, status: .completed)
+            return
+        }
+        let needsSecret = targets.contains { $0.mode == .scramble }
+        let secret = needsSecret ? appWideSecretProvider() : nil
+        if needsSecret, secret == nil {
+            try await updateFrameProcessingStatus(frameID, status: .rewritePending, rewritePurpose: "redaction")
+            return
+        }
+        try await updateFrameProcessingStatus(frameID, status: .rewriteProcessing, rewritePurpose: "redaction")
+        do {
+            try await storage.rewriteStillFrame(relativePath: stillPath, redactions: targets, secret: secret)
+        } catch {
+            try? await updateFrameProcessingStatus(frameID, status: .rewriteFailed, rewritePurpose: "redaction")
+            Log.error("[Queue-Rewrite] Still redaction rewrite failed for frame \(frameID): \(error.localizedDescription)", category: .processing)
+            throw error
+        }
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        try await Self.purgeRedactionPreviews(frameIDs: [frameID], cachesDirectory: caches)
+        try await databaseManager.completeStillRedactionRewrite(frameID: frameID)
+        totalRewritten += 1
+        NotificationCenter.default.post(name: PhraseRedactionMode.didFinishNotification, object: nil)
     }
 
     private func performOCRStage(
@@ -1361,7 +1511,8 @@ public actor FrameProcessingQueue {
         frameRef: FrameReference,
         frameWithInfo: FrameWithVideoInfo,
         videoSegment: VideoSegment,
-        actualSegmentID: VideoSegmentID
+        actualSegmentID: VideoSegmentID,
+        requireOCRGeometry: Bool = false
     ) async throws -> OCRStageResult {
         let residualEpoch = await MemoryLedger.beginResidualEpoch(
             ownerFunction: "processing.ocr.stage",
@@ -1370,7 +1521,41 @@ public actor FrameProcessingQueue {
         OCRStageMemoryLedger.clearTransientStageResiduals(reason: "processing.ocr.stage")
         let stageBaselineSnapshot = await MemoryLedger.snapshot(waitForPendingUpdates: true)
 
+        // The saved accessibility reference and window geometry come first: a frame
+        // whose windows are all covered by a good reference needs no pixels at all.
+        let snapshot: AccessibilitySnapshot?
+        do { snapshot = try await databaseManager.getAccessibilitySnapshot(frameID: frameID) }
+        catch {
+            // Unreadable saved references must not stall normal OCR. Never sample live AX.
+            snapshot = nil
+            axUnavailableSinceMetric += 1
+        }
+        var historicalMetadata = frameRef.metadata
+        do { historicalMetadata.ocrRegions = try await databaseManager.getFrameOCRRegions(frameID: frameID) }
+        catch { historicalMetadata.ocrRegions = nil }
+        let recentFrame = capturedFrameCache?.take(frameID: frameID)
+
+        if !requireOCRGeometry, snapshot != nil, videoSegment.width > 0, videoSegment.height > 0 {
+            let startedAt = CFAbsoluteTimeGetCurrent()
+            // Nodes are stored relative to the video's frame size, so the reference is too.
+            let pixelFreeFrame = CapturedFrame(timestamp: frameRef.timestamp, imageData: Data(),
+                width: videoSegment.width, height: videoSegment.height, bytesPerRow: 0,
+                metadata: historicalMetadata, accessibilitySnapshot: snapshot)
+            if let accessibilityText = await processing.extractTextWithoutPixels(from: pixelFreeFrame) {
+                textSourceImageLoadsSkipped += 1
+                recordTextSource(accessibilityText.textSource)
+                await MemoryLedger.endResidualEpoch(residualEpoch)
+                return .ready(OCRStageOutput(
+                    extractedText: accessibilityText,
+                    frameWidth: videoSegment.width,
+                    frameHeight: videoSegment.height,
+                    ocrStartTime: startedAt
+                ))
+            }
+        }
+
         // Source select:
+        // - just captured -> the in-memory frame (with any higher-density OCR copy)
         // - finalized video -> decode frame from encoded segment file
         // - non-finalized video -> read raw frame directly from WAL by frame index
         let capturedFrame: CapturedFrame
@@ -1378,7 +1563,41 @@ public actor FrameProcessingQueue {
         let processedFrameHeight: Int
         let isVideoFinalized = frameWithInfo.videoInfo?.isVideoFinalized ?? true
 
-        if isVideoFinalized {
+        if let recentFrame, recentFrame.width == videoSegment.width, recentFrame.height == videoSegment.height {
+            capturedFrame = recentFrame
+            processedFrameWidth = recentFrame.width
+            processedFrameHeight = recentFrame.height
+            textSourceInMemoryImages += 1
+            if recentFrame.ocrImage != nil { textSourceHighDensityImages += 1 }
+        } else if frameRef.mediaKind == .still {
+            // The hot HEIC still, decoded directly: no video or JPEG round trip.
+            let stillImage: CGImage
+            do {
+                guard let stillPath = frameRef.stillPath else { throw StillFrameCodecError.fileMissing(path: "") }
+                stillImage = try await storage.readStillFrameImage(relativePath: stillPath)
+            } catch StillFrameCodecError.fileMissing {
+                Log.error("[Queue] Still file missing for frame \(frameID)", category: .processing)
+                try? await databaseManager.markStillPixelsUnavailable(frameID: frameID)
+                try await updateFrameProcessingStatus(frameID, status: .failed)
+                await MemoryLedger.endResidualEpoch(residualEpoch)
+                return .failedPermanently
+            }
+            capturedFrame = CapturedFrame(
+                timestamp: frameRef.timestamp,
+                imageData: try BGRAImageUtilities.makeData(from: stillImage),
+                width: stillImage.width,
+                height: stillImage.height,
+                bytesPerRow: stillImage.width * 4,
+                metadata: frameRef.metadata
+            )
+            processedFrameWidth = capturedFrame.width
+            processedFrameHeight = capturedFrame.height
+        } else if frameRef.mediaKind == .none {
+            // A text-only frame whose capture is no longer in memory: there are no pixels to read.
+            try await updateFrameProcessingStatus(frameID, status: .failed)
+            await MemoryLedger.endResidualEpoch(residualEpoch)
+            return .failedPermanently
+        } else if isVideoFinalized {
             let storageRoot = await storage.getStorageDirectory()
             let videoFullPath = storageRoot.appendingPathComponent(videoSegment.relativePath).path
             if !FileManager.default.fileExists(atPath: videoFullPath) {
@@ -1439,25 +1658,18 @@ public actor FrameProcessingQueue {
         )
         let extractedText: ExtractedText
         do {
-            let snapshot: AccessibilitySnapshot?
-            do { snapshot = try await databaseManager.getAccessibilitySnapshot(frameID: frameID) }
-            catch {
-                // Unreadable saved references must not stall normal OCR. Never sample live AX.
-                snapshot = nil
-                axUnavailableSinceMetric += 1
-            }
-            var historicalMetadata = frameRef.metadata
-            do { historicalMetadata.ocrRegions = try await databaseManager.getFrameOCRRegions(frameID: frameID) }
-            catch { historicalMetadata.ocrRegions = nil }
             let historicalFrame = CapturedFrame(timestamp: capturedFrame.timestamp, imageData: capturedFrame.imageData,
                 width: capturedFrame.width, height: capturedFrame.height, bytesPerRow: capturedFrame.bytesPerRow,
-                metadata: historicalMetadata, accessibilitySnapshot: snapshot)
+                metadata: historicalMetadata, accessibilitySnapshot: snapshot, ocrImage: capturedFrame.ocrImage)
             do {
-                extractedText = try await processing.extractText(from: historicalFrame)
+                extractedText = requireOCRGeometry
+                    ? try await processing.extractTextWithOCRGeometry(from: historicalFrame)
+                    : try await processing.extractText(from: historicalFrame)
             } catch {
                 windowOCRFailures += 1
                 throw error
             }
+            if !requireOCRGeometry { recordTextSource(extractedText.textSource) }
             windowOCRFrames += 1
             windowOCRLayoutRegions += historicalMetadata.ocrRegions?.count ?? 0
             if historicalMetadata.ocrRegions == nil { windowOCRFallbackFrames += 1 }
@@ -2437,7 +2649,8 @@ public actor FrameProcessingQueue {
             chromeRegions: maskedChromeRegions,
             fullText: maskedMainRegions.map(\.text).joined(separator: " "),
             chromeText: maskedChromeRegions.map(\.text).joined(separator: " "),
-            metadata: extracted.metadata
+            metadata: extracted.metadata,
+            textSource: extracted.textSource
         )
 
         return PhraseLevelRedactionResult(
@@ -3100,11 +3313,52 @@ public actor FrameProcessingQueue {
         }
     }
 
+    // text_source_split: count-only, batched with the accessibility metrics.
+    private var textSourceAccessibilityOnly = 0
+    private var textSourceMixed = 0
+    private var textSourceOCR = 0
+    private var textSourceImageLoadsSkipped = 0
+    private var textSourceInMemoryImages = 0
+    private var textSourceHighDensityImages = 0
+    private var reportedQualitySamples = 0
+
+    private func recordTextSource(_ source: TextSource) {
+        switch source {
+        case .accessibility: textSourceAccessibilityOnly += 1
+        case .merged: textSourceMixed += 1
+        case .ocr: textSourceOCR += 1
+        }
+    }
+
+    private func flushTextSourceMetrics() async {
+        let accessibilityOnly = textSourceAccessibilityOnly, mixed = textSourceMixed, ocr = textSourceOCR
+        let frames = accessibilityOnly + mixed + ocr
+        guard frames > 0 else { return }
+        let skipped = textSourceImageLoadsSkipped, inMemory = textSourceInMemoryImages
+        let highDensity = textSourceHighDensityImages
+        let sampleTotal = await processing.accessibilityQualitySampleCount()
+        let samples = max(0, sampleTotal - reportedQualitySamples)
+        textSourceAccessibilityOnly = 0; textSourceMixed = 0; textSourceOCR = 0
+        textSourceImageLoadsSkipped = 0; textSourceInMemoryImages = 0; textSourceHighDensityImages = 0
+        let metadata = "{\"frames\":\(frames),\"accessibilityOnlyFrames\":\(accessibilityOnly),\"mixedFrames\":\(mixed),"
+            + "\"ocrFrames\":\(ocr),\"qualitySamples\":\(samples),\"imageLoadsSkipped\":\(skipped),"
+            + "\"inMemoryImages\":\(inMemory),\"highDensityImages\":\(highDensity)}"
+        do {
+            try await databaseManager.recordMetricEvent(metricType: .textSourceSplit, metadata: metadata)
+            reportedQualitySamples = sampleTotal
+        } catch {
+            textSourceAccessibilityOnly += accessibilityOnly; textSourceMixed += mixed; textSourceOCR += ocr
+            textSourceImageLoadsSkipped += skipped; textSourceInMemoryImages += inMemory
+            textSourceHighDensityImages += highDensity
+        }
+    }
+
     private var axUnavailableSinceMetric = 0
     private var axProcessedSinceMetric = 0
     private var lastAXMetricAt = Date()
     private func flushAccessibilityMetrics() async {
         await flushWindowOCRMetrics()
+        await flushTextSourceMetrics()
         guard axProcessedSinceMetric > 0 else { return }
         let count = axProcessedSinceMetric
         let unavailable = axUnavailableSinceMetric
@@ -3179,7 +3433,8 @@ public actor FrameProcessingQueue {
         }
 
         // SAFETY CHECK 2: Verify the frame actually exists and get its video info
-        guard let frameRef = try? await databaseManager.getFrame(id: FrameID(value: frameID)) else {
+        guard let frameRef = try? await databaseManager.getFrame(id: FrameID(value: frameID)),
+              frameRef.mediaKind == .video else {
             return false
         }
 
@@ -3240,6 +3495,17 @@ public actor FrameProcessingQueue {
             guard let frameRef = try await databaseManager.getFrame(id: FrameID(value: frameID)) else {
                 Log.warning("[Queue] Crashed frame \(frameID) not found in database, marking as failed", category: .processing)
                 invalidFrameIDs.append(frameID)
+                continue
+            }
+
+            // Still frames are readable while their file exists; text-only frames lost their pixels with memory.
+            if frameRef.mediaKind != .video {
+                if frameRef.mediaKind == .still, let size = await pixelSizeOfUnencodedFrame(frameID: frameID, frameRef: frameRef),
+                   size.width > 0 {
+                    validFrameIDs.append(frameID)
+                } else {
+                    invalidFrameIDs.append(frameID)
+                }
                 continue
             }
 
@@ -3366,13 +3632,17 @@ public actor FrameProcessingQueue {
 
     // MARK: - Memory Reporting
 
+    /// Feeds queue depth and process memory to the memory ledger every 5 seconds, but only while the ledger
+    /// is on (diagnostics). While it is off the task only wakes once a minute to see whether it was turned on.
     private func startMemoryReporting() {
         memoryReportTask?.cancel()
         let intervalNs = Int64(memoryReportIntervalNs)
         memoryReportTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .nanoseconds(intervalNs), clock: .continuous)
+                let delayNs = MemoryLedger.isEnabled ? intervalNs : Self.memoryReportDisabledRecheckNs
+                try? await Task.sleep(for: .nanoseconds(delayNs), clock: .continuous)
                 guard !Task.isCancelled else { break }
+                guard MemoryLedger.isEnabled else { continue }
                 await self?.logMemorySnapshot()
             }
         }

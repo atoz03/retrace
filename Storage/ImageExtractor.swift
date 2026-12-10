@@ -347,6 +347,13 @@ public final class HEVCStorageExtractor: ImageExtractor, FrameExtractionCacheInv
     }
 
     public func extractFrame(videoPath: String, frameIndex: Int, frameRate: Double?) async throws -> Data {
+        // Still frames are single HEIC files, decoded with ImageIO. They are not cached: a redaction rewrite
+        // replaces a still under the same path.
+        if StillFrameCodec.isStillPath(videoPath) {
+            let image = try StillFrameCodec.decodeImage(at: URL(fileURLWithPath: resolveFullVideoPath(videoPath)))
+            return try convertToJPEG(cgImage: image, path: videoPath)
+        }
+
         // Check image cache first
         let frameCacheKey = "\(videoPath)_\(frameIndex)"
         if let cached = imageCache.get(frameCacheKey) {
@@ -371,6 +378,9 @@ public final class HEVCStorageExtractor: ImageExtractor, FrameExtractionCacheInv
 
     public func extractFrameCGImage(videoPath: String, frameIndex: Int, frameRate: Double?) async throws -> CGImage {
         let fullVideoPath = resolveFullVideoPath(videoPath)
+        if StillFrameCodec.isStillPath(fullVideoPath) {
+            return try StillFrameCodec.decodeImage(at: URL(fileURLWithPath: fullVideoPath))
+        }
         return try await extractFrameCGImageInternal(
             fullVideoPath: fullVideoPath,
             frameIndex: frameIndex,

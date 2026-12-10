@@ -14,6 +14,13 @@
     <string>$(MARKETING_VERSION)</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>zh-Hans</string>
+    </array>
     <key>RetraceVersion</key>
     <string>$(MARKETING_VERSION)</string>
     <key>RetraceBuildNumber</key>
@@ -96,9 +103,9 @@
     <key>SUFeedURL</key>
     <string>https://retrace.to/appcast.xml</string>
 
-    <!-- Enable automatic update checks -->
+    <!-- No automatic update checks unless the user turns them on (no background network traffic by default) -->
     <key>SUEnableAutomaticChecks</key>
-    <true/>
+    <false/>
 
     <!-- Check for updates every 24 hours (86400 seconds) -->
     <key>SUScheduledCheckInterval</key>

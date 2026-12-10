@@ -29,12 +29,19 @@ final class ProcessCPUMonitor: ObservableObject {
 
     private init() {}
 
+    /// Starts background sampling with no visible consumer. The app no longer calls this at launch: sampling
+    /// runs only while the System Monitor (or another consumer) is visible.
     func start() {
         guard samplingTask == nil else { return }
         restartSamplingLoop()
     }
 
     func setConsumerVisible(_ consumer: Consumer, isVisible: Bool) {
+        defer {
+            // The memory attribution breakdown comes from the memory ledger, which records only while a
+            // consumer is visible (or a debug default turns it on).
+            MemoryLedger.setLiveDiagnosticsActive(!activeConsumers.isEmpty)
+        }
         if isVisible {
             activeConsumers.insert(consumer)
             Task(priority: .userInitiated) { [weak self] in
@@ -51,12 +58,19 @@ final class ProcessCPUMonitor: ObservableObject {
         }
 
         if activeConsumers.isEmpty {
+            // Nothing on screen shows process samples, so stop sampling every process on the system instead of
+            // polling in the background. The next visible consumer restarts the loop from the saved tally.
+            let pendingSample = samplingTask
+            samplingTask = nil
+            pendingSample?.cancel()
             Task(priority: .utility) { [sampler] in
+                await pendingSample?.value
                 await sampler.enterIdleMode(
                     windowDuration: Self.snapshotWindowDuration,
                     warmWindowDuration: Self.idleWarmWindowDuration
                 )
             }
+            return
         }
 
         let desiredInterval = preferredSamplingInterval()

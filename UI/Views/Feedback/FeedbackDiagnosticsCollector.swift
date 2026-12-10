@@ -321,7 +321,7 @@ extension FeedbackService {
         settings["captureIntervalSeconds"] = String(format: "%.2f", defaults.object(forKey: "captureIntervalSeconds") as? Double ?? 2.0)
         settings["deleteDuplicateFrames"] = boolString(defaults.object(forKey: "deleteDuplicateFrames") as? Bool ?? true)
         settings["deduplicationThreshold"] = String(format: "%.4f", defaults.object(forKey: "deduplicationThreshold") as? Double ?? CaptureConfig.defaultDeduplicationThreshold)
-        settings["keepFramesOnMouseMovement"] = boolString(defaults.object(forKey: "keepFramesOnMouseMovement") as? Bool ?? true)
+        settings["keepFramesOnMouseMovement"] = boolString(defaults.object(forKey: "keepFramesOnMouseMovement") as? Bool ?? false)
         settings["captureOnWindowChange"] = boolString(defaults.object(forKey: "captureOnWindowChange") as? Bool ?? true)
         settings["captureOnMouseClick"] = boolString(defaults.object(forKey: "captureOnMouseClick") as? Bool ?? false)
         settings["excludePrivateWindows"] = boolString(defaults.object(forKey: "excludePrivateWindows") as? Bool ?? false)
@@ -334,7 +334,7 @@ extension FeedbackService {
         // Storage + retention behavior
         let retentionDays = defaults.object(forKey: "retentionDays") as? Int ?? 0
         settings["retentionDays"] = String(retentionDays)
-        settings["maxStorageGB"] = String(format: "%.1f", defaults.object(forKey: "maxStorageGB") as? Double ?? 500.0)
+        settings["maxStorageGB"] = String(format: "%.1f", defaults.object(forKey: "maxStorageGB") as? Double ?? 10.0)
         settings["videoQuality"] = String(format: "%.2f", defaults.object(forKey: "videoQuality") as? Double ?? 0.7)
 
         // Integration + startup flags

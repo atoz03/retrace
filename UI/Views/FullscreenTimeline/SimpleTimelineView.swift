@@ -1182,6 +1182,15 @@ public struct SimpleTimelineView: View {
                     .font(.retraceCaption)
                     .foregroundColor(.white.opacity(0.3))
             }
+        } else if let videoInfo = viewModel.displayedPrimaryVideoInfo, videoInfo.isStillBacked {
+            // A still file loads as an image (no video player); the previous frame covers the short decode.
+            ZStack {
+                if let image = viewModel.displayableCurrentImage {
+                    frameStillContent(image, interactive: true)
+                } else if let fallbackImage = viewModel.waitingVideoFallbackImage {
+                    frameStillContent(fallbackImage, interactive: false)
+                }
+            }
         } else if let videoInfo = viewModel.displayedPrimaryVideoInfo {
             let isDecodedVideoInteractable =
                 viewModel.currentFrameMediaDisplayMode == .decodedVideo &&
@@ -1812,6 +1821,12 @@ public struct SimpleTimelineView: View {
            let width = videoInfo.width,
            let height = videoInfo.height {
             frameSize = CGSize(width: width, height: height)
+        } else if let image = viewModel.displayableCurrentImage ?? viewModel.waitingVideoFallbackImage {
+            // Still files carry no stored size: the decoded image has it.
+            frameSize = CGSize(
+                width: image.representations.first?.pixelsWide ?? Int(image.size.width),
+                height: image.representations.first?.pixelsHigh ?? Int(image.size.height)
+            )
         } else {
             // Fallback to standard macOS screen dimensions (should rarely be needed)
             frameSize = CGSize(width: 1920, height: 1080)
@@ -7432,7 +7447,7 @@ struct DeveloperActionsMenu: View {
 
             // Open Video File button - opens in QuickTime at the current frame's timestamp
             Button(action: {
-                guard let videoInfo = viewModel.displayedPrimaryVideoInfo else { return }
+                guard let videoInfo = viewModel.displayedPrimaryVideoInfo, videoInfo.isVideoBacked else { return }
                 let originalPath = videoInfo.videoPath
                 let timeInSeconds = videoInfo.timeInSeconds
 
@@ -7477,7 +7492,7 @@ struct DeveloperActionsMenu: View {
             }) {
                 Label("Open Video File", systemImage: "play.rectangle")
             }
-            .disabled(viewModel.displayedPrimaryVideoInfo == nil)
+            .disabled(viewModel.displayedPrimaryVideoInfo?.isVideoBacked != true)
 
         } label: {
             HStack(spacing: 4) {

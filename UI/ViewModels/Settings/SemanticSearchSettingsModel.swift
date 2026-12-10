@@ -581,6 +581,11 @@ final class SemanticSearchSettingsModel: ObservableObject {
         return available
     }
 
+    /// The plugin card's "Show in Finder" (lean builds without the Smart Search plugin pack).
+    func recordPluginFolderOpened() {
+        backend.recordSmarterSearchAction("plugin_folder_opened")
+    }
+
     // MARK: - Status
 
     /// A card came on screen. Status is kept current only while at least one is showing.

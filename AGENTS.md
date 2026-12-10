@@ -4,7 +4,7 @@
 
 Retrace is a local-first screen recording and search application for macOS, inspired by Rewind AI. It captures screens, extracts text via OCR, and makes everything searchable—all locally on-device.
 
-**Status**: Core screen capture (CGWindowListCapture), OCR (Vision), full-text search (FTS5), HEVC encoding, and Rewind import are working. Semantic search over OCR text and, optionally, screenshots (EmbeddingGemma 2 on llama.cpp) is implemented behind Settings toggles, off by default. Audio transcription is planned for a future release.
+**Status**: Core screen capture (CGWindowListCapture), OCR (Vision), full-text search (FTS5), HEVC encoding, and Rewind import are working. Semantic search over OCR text and, optionally, screenshots (EmbeddingGemma 2 on llama.cpp) is implemented behind Settings toggles, off by default, in full-profile builds; the default lean profile ships without it (a separately installed Smart Search plugin pack can add it). Pixels are stored in the hybrid mode by default: each kept frame becomes a private HEIC still at one pixel per point and goes to OCR at once, and while the Mac is idle on AC power, final stills older than six hours are compacted into 1x HEVC videos at 6 Mbps. Pixels expire after 30 days while text stays, the library is kept within a storage cap (10 GB by default), and it can live on an external drive. Capture is event-driven (app, window and title changes, clicks, typing pauses, scroll settles, clipboard changes, an adaptive heartbeat) at one pixel per point by default; text comes from the saved accessibility tree where an app's AX text has been measured to match OCR, and from Vision OCR otherwise; Chinese, Japanese and Korean words are searchable without spaces. Audio transcription is planned for a future release.
 
 ---
 
@@ -46,11 +46,15 @@ swift test --filter testSpecificMethod
 # Clean build artifacts
 rm -rf .build/
 
-# Optional: build llama.cpp so the next swift build includes RetraceEmbeddingHelper (semantic search)
+# Optional, full profile only: build llama.cpp so a full build includes RetraceEmbeddingHelper (semantic search)
 scripts/build_llama_embedding.sh
+RETRACE_PROFILE=full swift build --manifest-cache none
+
+# Signed Dev app (lean by default; release build, stripped); --package-only stages it without installing
+./dev.sh --package-only
 ```
 
-`Package.swift` adds the `RetraceEmbeddingHelper` target only when `Vendors/llamacpp/lib/libllamacpp.a` exists. SwiftPM caches the evaluated manifest and does not notice that file appearing or disappearing, so `scripts/build_llama_embedding.sh` clears SwiftPM's manifest cache each time it runs. If the helper target is missing although the library is there, run the script again.
+Build profiles: `RETRACE_PROFILE=lean` (the default) builds without on-device Smart Search: no embedding helper, no reranker runtime, and of `Search/Reranker` only the pinned `identity.json`. `RETRACE_PROFILE=full` restores both. `Package.swift` reads the variable (anything else is an error) and adds the `RetraceEmbeddingHelper` target only in the full profile and only when `Vendors/llamacpp/lib/libllamacpp.a` exists. The Xcode project takes the same switch through `project.full.yml`, included when `RETRACE_PROFILE_FULL=YES` at `xcodegen generate` time (`scripts/create-release.sh` sets it from `RETRACE_PROFILE`). SwiftPM caches the evaluated manifest and notices neither that file appearing or disappearing nor the profile changing, so `scripts/build_llama_embedding.sh` clears SwiftPM's manifest cache each time it runs, and builds after a profile switch need `--manifest-cache none` (`dev.sh` always passes it). If the helper target is missing although the library is there, run the script again.
 
 ---
 
@@ -70,15 +74,19 @@ retrace/
 ├── README.md                    # Human-readable project overview
 ├── CONTRIBUTING.md              # Contribution guidelines
 ├── THIRD_PARTY_NOTICES.md       # Licence notices: llama.cpp, code ported from DigUp, the EmbeddingGemma 2 model
-├── Package.swift                # Swift Package Manager configuration
+├── Package.swift                # Swift Package Manager configuration (RETRACE_PROFILE=lean|full)
+├── project.yml                  # XcodeGen spec for the release project (lean profile)
+├── project.full.yml             # Full-profile additions: embedding helper and reranker runtime
 ├── scripts/                     # Build/release/validation scripts
 │   ├── check_no_bundled_models.py # Release guard: reject model weights in the app bundle
+│   ├── check_lean_bundle.py     # Lean guard: size budget (45 MiB) and no reranker runtime, libtorch or embedding helper
+│   ├── test_check_lean_bundle.py # Filesystem checks for the lean guard
 │   ├── test_no_bundled_models.py # Filesystem regression checks for the release guard
 │   ├── create-release.sh        # Signed Release archive/export helper
 │   ├── validate_metal_bf16.py # Real-kernel BF16 regression and embedding parity check
 │   ├── patches/llama-metal-bf16-language.patch # Match BF16 runtime support to Metal shader language
 │   ├── dev_app_identity.py # Pins and verifies the Dev bundle/code-signing identifier
-│   ├── build_ettin_runtime.py # Freezes the standalone local reranker runtime
+│   ├── build_ettin_runtime.py # Freezes the standalone local reranker runtime into ignored Vendors/ettin-runtime/Runtime
 │   ├── sign_ettin_runtime.sh # Signs nested generated runtime code before release
 │   ├── setup_ettin_reranker.py # Optional pinned Ettin 68M runtime/model preparation
 │   ├── build_llama_embedding.sh # Builds pinned llama.cpp (library + llama-server) into Vendors/llamacpp, then clears SwiftPM's manifest cache
@@ -89,20 +97,25 @@ retrace/
 │
 ├── Shared/                      # CRITICAL: Shared types and protocols
 │   ├── Logging.swift            # Privacy-safe bounded background logging, batching, routine summaries and async flush
-│   ├── AppPaths.swift           # Application path configuration
+│   ├── AppPaths.swift           # Application paths (computed from the storage root or RETRACE_STORAGE_ROOT), external volume status, DEBUG-only RETRACE_SETTINGS_SUITE
+│   ├── SmartSearchPlugin.swift  # Smart Search plugin pack location and same-team code-signature trust
+│   ├── AccessibilityTextQuality.swift # In-memory per-app AX text quality (sampled recall) and the AX/OCR token comparison
+│   ├── CJKSearchText.swift      # CJK bigram shadow text for indexing and bigram phrases for queries (FTS5 unicode61)
+│   ├── RecentCapturedFrameCache.swift # Bounded in-memory hand-off of just-captured frames to OCR (64 MiB, 8 frames, 90 s)
+│   ├── StillFrameCodec.swift    # HEIC still paths (stills/YYYY-MM-DD/<frameID>.heic), encode/decode, durable atomic private (0600) writes
 │   ├── DisplayIdentity.swift    # Shared UUID identity registry with collision-safe persistence
 │   ├── BGRAImageUtilities.swift # Shared BGRA conversion + patch extraction helpers
 │   ├── MasterKeyManager.swift   # Keychain-backed master key creation + recovery phrase export
 │   ├── ReversibleOCRScrambler.swift # Deterministic reversible OCR patch scrambling + text protection
 │   ├── Models/                  # Data types used across modules
-│   │   ├── Frame.swift          # FrameID, CapturedFrame, VideoSegment, optional normalized OCR geometry
+│   │   ├── Frame.swift          # FrameID, CapturedFrame (with transient native-density ocrImage), VideoSegment, capture triggers, optional normalized OCR geometry, FrameMediaKind (video/still/none) and still paths on FrameReference/FrameVideoInfo
 │   │   ├── AccessibilitySnapshot.swift # Bounded saved capture-time OCR correction references
-│   │   ├── Text.swift           # ExtractedText, OCRTextRegion
+│   │   ├── Text.swift           # ExtractedText (with textSource: ocr/accessibility/merged), OCRTextRegion
 │   │   ├── TextRegion.swift     # OCR text region types
 │   │   ├── Search.swift         # SearchQuery, SearchRetrievalMode (hybrid/fts/semantic), SearchResult
 │   │   ├── Segment.swift        # Segment data model
 │   │   ├── ConferencePrivacy.swift # Shared call kinds and capture privacy outcome events
-│   │   ├── Config.swift         # Configuration types and per-node PhraseRedactionMode
+│   │   ├── Config.swift         # Configuration types, CaptureSchedulingMode, CapturePixelDensity, per-node PhraseRedactionMode, and StorageMode (hybrid/leanVideo/eventStills/textOnly) with pixel retention and compaction constants
 │   │   ├── Errors.swift         # Error types
 │   │   ├── Audio.swift          # Audio model types (Release 2)
 │   │   ├── FilterCriteria.swift # Timeline/search filter criteria
@@ -111,7 +124,7 @@ retrace/
 │   │   └── Comment.swift        # Segment comment and attachment models
 │   └── Protocols/               # Module interfaces
 │       ├── DatabaseProtocol.swift
-│       ├── StorageProtocol.swift
+│       ├── StorageProtocol.swift  # Includes still-frame write/read/rewrite/delete defaults and StillFrameRedaction
 │       ├── CaptureProtocol.swift
 │       ├── ProcessingProtocol.swift
 │       ├── SearchProtocol.swift
@@ -122,14 +135,16 @@ retrace/
 ├── Database/                    # SQLite + FTS5 storage
 │   ├── AGENTS.md                # Module-specific agent instructions
 │   ├── DatabaseManager.swift    # Main database coordinator
+│   ├── AgentSQLEngine.swift     # Read-only agent SQL: views agent_frames/agent_text/agent_apps, authorizer, timeout and row/byte caps
+│   ├── ReadConnectionSupport.swift # Read-only connection factory, including the agent connection and the SQLCipher key lookup
 │   ├── DatabaseConnection.swift # SQLite connection management
 │   ├── DatabaseConfig.swift     # Database configuration
 │   ├── FTSManager.swift         # Full-text search management
 │   ├── IDMappingService.swift   # ID mapping between sources
 │   ├── Schema.swift             # Current schema definition
-│   ├── Migrations/              # Through V22_FrameEmbeddings.swift, following production V20/V21
-│   ├── Queries/                 # Includes EmbeddingQueries.swift, DisplayQueries.swift and FrameOCRRegionQueries.swift
-│   └── Tests/                   # Real SQLite migrations, embedding lifecycle and retention guards
+│   ├── Migrations/              # Through V23_FrameMediaKind.swift (frame.mediaKind, frame.stillPath), following production V20/V21
+│   ├── Queries/                 # Includes EmbeddingQueries.swift, DisplayQueries.swift, FrameOCRRegionQueries.swift, StorageCapQueries.swift, CJKSearchIndexQueries.swift and StillFrameQueries.swift
+│   └── Tests/                   # Real SQLite migrations, embedding lifecycle, retention guards and storage-cap pixel purges
 │
 ├── Storage/                     # File I/O, HEVC encoding
 │   ├── AGENTS.md
@@ -139,13 +154,14 @@ retrace/
 │   ├── IncrementalSegmentWriter.swift
 │   ├── SegmentWriterImpl.swift
 │   ├── FileManager/             # File system utilities, including scoped TemporaryVideoLink
-│   ├── VideoEncoder/            # HEVC video encoding
+│   ├── VideoEncoder/            # HEVC video encoding; StillSegmentEncoder.swift encodes HEIC stills into compaction videos
 │   ├── WAL/                     # Write-Ahead Log (WALManager, RecoveryManager)
-│   └── Tests/                  # Includes TemporaryVideoLinkTests (real symlink lifetime)
+│   └── Tests/                  # Includes TemporaryVideoLinkTests (real symlink lifetime), StillStorageTests and HEVCLegibilityTests (real Vision OCR, TextScreenRenderer)
 │
 ├── Capture/                     # CGWindowListCapture integration
 │   ├── AGENTS.md
 │   ├── CaptureManager.swift
+│   ├── CaptureEventScheduling.swift # Input debouncer, adaptive heartbeat, activity probe and trigger counts
 │   ├── ScreenCapture/           # Screen capture implementation
 │   │   ├── CaptureFrameCandidate.swift # Native-image exact-duplicate check before BGRA materialization
 │   │   └── ConferenceFaceBlurProcessor.swift # Vision face detection + irreversible conference-call face blur
@@ -159,11 +175,12 @@ retrace/
 │   ├── AGENTS.md
 │   ├── ProcessingManager.swift
 │   ├── FrameProcessingQueue.swift # Async frame processing queue
+│   ├── TextSourcePlanner.swift  # Per-window choice of saved AX text or OCR, and AX quality sampling
 │   ├── URLExtractor.swift       # URL extraction from OCR text
 │   ├── OCR/                     # Vision framework OCR, including WindowOCR.swift region isolation
 │   ├── Accessibility/           # Accessibility API integration
 │   ├── TextMerger/              # Text merging utilities
-│   └── Tests/
+│   └── Tests/                   # Includes FrameProcessingQueueStillTests (OCR from HEIC stills and in-memory text-only captures)
 │
 ├── Search/                      # Full-text search
 │   ├── AGENTS.md
@@ -185,6 +202,8 @@ retrace/
 │
 ├── App/                         # Main application coordinator
 │   ├── CLI/                     # App-layer CLI parsing, task/search help guides, deeplink/result-store helpers, launcher install helpers, IPC transport, output models, and coordinator facade
+│   │   ├── AgentAccess.swift    # "Allow AI agents" gate, batched agent metrics, `retrace sql` (RetraceAgentSQL)
+│   │   └── RetraceMCPServer.swift # `retrace mcp`: stdio JSON-RPC 2.0 MCP server (search, frames_around, frame_text, frame_image, usage, sql)
 │   ├── AppCoordinator.swift     # Central coordinator (orchestrates all modules)
 │   ├── DataAdapter.swift        # Data layer adapter (DB queries, transformations)
 │   ├── FeedbackRecentMetricSupport.swift # Shared feedback-export metric models and sanitization helpers
@@ -193,16 +212,27 @@ retrace/
 │   ├── AppLifecycle.swift       # App lifecycle management
 │   ├── ModelManager.swift       # Model downloads from the Retrace R2 CDN (pinned checksums, progress)
 │   ├── OnboardingManager.swift  # First-run onboarding flow
-│   ├── RetentionDeletionJournal.swift # Durable retries for database-first video deletion
-│   ├── RetentionManager.swift   # Data retention policies
+│   ├── RetentionDeletionJournal.swift # Durable retries for database-first file deletion (generic RetentionJournal: videos, stills, compaction)
+│   ├── RetentionManager.swift   # Data retention policies, pixel retention, storage cap enforcement, orphan still sweep, incremental vacuum
+│   ├── StillCompactor.swift     # Idle compaction of hybrid-mode HEIC stills into 1x HEVC videos (journaled, crash-safe)
+│   ├── StorageCapEnforcer.swift # Keeps the library under maxStorageGB by purging the oldest pixels (text kept)
+│   ├── StorageVolumeMonitor.swift # External library drive: pause on eject, relaunch on disconnect
+│   ├── LibraryStatus.swift      # Settings snapshot of the library: location, volume state, free space, usage against the cap
 │   └── Tests/
 │       ├── CLIArgumentParserTests.swift # CLI argument parsing, help/usage parsing, isolated config and unsafe-setting guards
 │       ├── CLIImageExportIPCTests.swift # App-backed image export IPC round trips and traversal, identity, size, symlink, age guards
 │       ├── CLILauncherManagerTests.swift # Terminal command launcher install/repair/remove coverage
 │       ├── CLIOutputContractTests.swift # Stable JSON key/output contract coverage for CLI surfaces
 │       ├── CLIResultStoreTests.swift # Latest-search result-store, isolated SQLite search integration, opt-in private labeled-corpus evaluation, diagnostic scope coverage
+│       ├── CLISQLTests.swift    # Agent SQL views, denials, timeout, caps, CSV, SQLCipher and the access gate (real SQLite files)
+│       ├── CLIMCPServerTests.swift # MCP JSON-RPC round trips over a recorded library; frame_image only through the app export once final
 │       ├── CLITimeParserTests.swift # Shared natural-language time parser coverage for CLI + timeline
 │       ├── RetentionDeletionJournalTests.swift # Real-file deletion failure and retry coverage
+│       ├── StorageCapEnforcerTests.swift # Storage cap against real files and a real database, journal retry
+│       ├── HybridCompactionTests.swift # Hybrid capture to HEIC, export guard, compaction and its crash windows (real files, SQLite, HEVC)
+│       ├── PixelRetentionTests.swift # Pixel expiry keeping text, the cap over stills and wal/, orphan still sweep
+│       ├── AppPathsStorageVolumeTests.swift # External drive status with a real disk image, CLI refusal, RETRACE_STORAGE_ROOT
+│       ├── SmartSearchPluginTrustTests.swift # Plugin executables need the app team's signature (real binaries)
 │       ├── FeedbackRecentMetricSupportTests.swift # Feedback-export metric sanitization coverage
 │       ├── InPageURLCaptureRoutingTests.swift
 │       ├── DiagnosticLoggingTests.swift # Background log writes, bounded buffering, flush, summaries and release suppression
@@ -238,6 +268,7 @@ retrace/
     │   ├── HoverLatchedScrollMonitor.swift # Shared nested-scroll latch helper for hover-routed inner scroll regions
     │   ├── CapturedURLPolicy.swift # HTTP(S)-only policy for captured browser/OCR links
     │   ├── PreviewCacheMaintenance.swift # Incremental cache totals, bounded disk worker, batched cleanup and preview identity
+    │   ├── StillFrameImageLoader.swift # Off-main HEIC decode, and the image view used where video-backed frames mount an AVPlayer
     │   └── ProcessMonitorModels.swift # System Monitor snapshot/models + ranking helpers
     ├── ViewModels/              # View models (Dashboard, Search, Timeline, Feedback, Settings)
     │   └── Settings/            # Settings-specific view models and extracted helper logic
@@ -247,7 +278,9 @@ retrace/
     │   ├── FullscreenTimeline/  # Timeline scrubbing & playback (includes PIPThumbnailView.swift)
     │   ├── Search/              # Search UI (SearchView, ResultRow, FrameViewer)
     │   ├── Settings/            # Settings shell, support components, and extracted section/action files
-    │   │   └── Sections/        # Concern-split settings sections, verification flows, and shared actions
+    │   │   └── Sections/        # Concern-split settings sections, verification flows, and shared actions; includes
+    │   │                        # LibrarySettingsCards (drive, storage mode, pixel retention, cap), CaptureTriggerSettingsCard,
+    │   │                        # OCRLanguageSettingsCard, AgentAccessSettingsCard and SmartSearchPluginCard (lean builds)
     │   ├── Onboarding/          # Onboarding flow
     │   └── Feedback/            # Feedback form, diagnostics presentation, and submission/export helpers
     └── Tests/
@@ -348,22 +381,28 @@ XCTAssertTrue(tables.contains("segment"))  // validates real SQLite schema
 
 ```
 CAPTURE Module:
-  Input:  CGWindowListCapture API (every 2 seconds)
+  Input:  CGWindowListCapture API on events (app/window/title change, click, typing pause,
+          scroll settle, clipboard change) and an adaptive heartbeat (10 s / 60 s / suspended);
+          `captureMode = timer` keeps the fixed interval
   Output: CGImage + AppInfo metadata → deduplication (~95% filtered)
 
-STORAGE Module (Video Path):
-  Input:  CGImage stream
-  Output: .mp4 file (HEVC encoded) → {AppPaths.storageRoot}/videos/
+STORAGE Module (Pixel Path, by StorageMode):
+  hybrid (default), eventStills: one HEIC still per kept frame (quality 0.5, 1x)
+          → {storageRoot}/stills/YYYY-MM-DD/<frameID>.heic (temp file, fsync, rename; 0600)
+  hybrid only: idle compaction (AC power, 5 min without input, library mounted) of final stills
+          older than 6 h → 1x HEVC at 6 Mbps → {storageRoot}/chunks/YYYYMM/DD/<segmentID>
+  leanVideo: capture WAL → 1x HEVC segments at 6 Mbps → chunks/
+  textOnly: no pixels kept; OCR reads the in-memory capture
 
-PROCESSING Module (OCR Path):
-  Input:  CGImage
-  Output: ExtractedText with OCRRegion[] (bounds + text)
+PROCESSING Module (Text Path):
+  Input:  saved AX reference + window geometry; the in-memory frame (or the video) only when OCR is needed
+  Output: ExtractedText with OCRRegion[] (bounds + text); textSource ocr, accessibility or merged
 
 DATABASE Module:
   Input:  AppInfo + ExtractedText + Video metadata
   Output: Core tables:
     • segment (app/window context)
-    • frame (screenshot metadata)
+    • frame (screenshot metadata; mediaKind video/still/none, stillPath)
     • node (OCR bounding boxes)
     • searchRanking (FTS5 full-text index)
     • doc_segment (linking table)
@@ -373,7 +412,7 @@ SEARCH Module:
   Input:  Query string (with filters: app:, date:, -exclude)
   Output: SearchResult[] with frameId + snippet + highlighting
 
-SEMANTIC SEARCH (optional, off by default):
+SEMANTIC SEARCH (optional, off by default; full profile or Smart Search plugin pack):
   Indexing: SemanticIndexer walks indexed frames (newest first, then history), per kind:
             text       OCR text + window title            (tens of ms a frame)
             image      the screenshot, once OCR is done and any redaction is burned in   (0.24–0.34 s a frame measured, on power)
@@ -428,11 +467,12 @@ frame (1) ──< (1) doc_segment >── (1) searchRanking_content
 | UI Framework        | SwiftUI                 | Fully implemented                      |
 | Screen Capture      | CGWindowListCapture     | Legacy API, no privacy indicator       |
 | Video Encoding      | VideoToolbox (HEVC)     | Hardware encoding on Apple Silicon     |
-| OCR                 | Vision framework        | macOS native OCR                       |
+| OCR                 | Vision framework        | macOS native OCR; zh-Hans + en-US with automatic language detection |
+| Screen text         | Accessibility API       | Saved AX tree replaces OCR per window once sampled quality is good |
 | Database            | SQLite + FTS5           | Full-text search built-in              |
 | Encryption          | CryptoKit (AES-256-GCM) | Optional on-device encryption          |
 | Audio Transcription | whisper.cpp             | Planned (bundled but disabled)         |
-| Semantic Search     | EmbeddingGemma 2 on llama.cpp | Optional; llama.cpp built by scripts/build_llama_embedding.sh; helper built by SwiftPM when that library exists (always by the Xcode project) |
+| Semantic Search     | EmbeddingGemma 2 on llama.cpp | Optional, full profile only; llama.cpp built by scripts/build_llama_embedding.sh; helper built by SwiftPM (RETRACE_PROFILE=full) when that library exists, and by the Xcode project generated with project.full.yml |
 
 ---
 
@@ -566,7 +606,7 @@ Then check which path actually executes and fix the right code.
 
 ---
 
-_This file follows the AGENTS.md standard for AI agent guidance. Last updated: 2026-12-06_
+_This file follows the AGENTS.md standard for AI agent guidance. Last updated: 2026-12-09_
 
 ## Isolated local experiments
 
@@ -586,9 +626,9 @@ Metal integration. Setup uses `scripts/setup_ettin_reranker.py`; it downloads
 public pinned assets separately from local inference and can register an existing
 verified runtime. Settings exposes the optional switch after runtime preparation.
 
-Smarter Search consent and storage estimates use shared SemanticCoverage, SmarterSearchStorageEstimate and SmarterSearchSettings in Shared/Protocols/SemanticSearchProtocol.swift. scripts/build_ettin_runtime.py freezes an optional relocatable Ettin helper into ignored Search/Reranker/Runtime resources before release; setup weights remain pinned and separately downloaded from the Retrace R2 CDN. The signed app bundles inference code, never model weights; create-release.sh enforces this with check_no_bundled_models.py.
+Smarter Search consent and storage estimates use shared SemanticCoverage, SmarterSearchStorageEstimate and SmarterSearchSettings in Shared/Protocols/SemanticSearchProtocol.swift. scripts/build_ettin_runtime.py freezes an optional relocatable Ettin helper into the ignored Vendors/ettin-runtime/Runtime, which full-profile builds bundle as Runtime/ in the Search resources; setup weights remain pinned and separately downloaded from the Retrace R2 CDN. The signed app bundles inference code, never model weights; create-release.sh enforces this with check_no_bundled_models.py.
 
-`scripts/sign_ettin_runtime.sh` signs generated nested reranker code before the release archive. `create-release.sh` now requires a packaged standalone runtime; developer-only Python registration is not a release fallback.
+`scripts/sign_ettin_runtime.sh` signs generated nested reranker code before the release archive. In the full profile `create-release.sh` requires a packaged standalone runtime (and refuses one left in the old Search/Reranker/Runtime location); developer-only Python registration is not a release fallback. Lean releases ship no runtime and pass `check_lean_bundle.py`.
 
 SemanticIndexStatus includes the current recording batch date. SemanticCoverage distinguishes historical coverage from newly captured frames using the accepted activation cutoff. The adapter exposes optional UI refinement separately from initial retrieval; CLI/default search retains synchronous refinement behavior.
 
@@ -627,7 +667,7 @@ App integration explicitly supplies the reranker enablement callback from its ap
 
 - Use one persistent development app: bundle ID `io.retrace.app.dev`, app name `Retrace Dev`, installed at `/Applications/Retrace Dev.app`. Reuse this identity and location across branches and rebuilds; do not create PR-specific or timestamped app identities.
 - Agent UI testing through Computer Use requires a bundled macOS app. Use `/Applications/Retrace Dev.app` for these tests, with its stable identity and development data namespace; a bare `.build/debug/Retrace` executable is not the supported Computer Use test target.
-- `./dev.sh` builds a complete app bundle, signs and verifies it, installs it at the fixed location, and launches it. Use `./dev.sh --build-only` when the native desktop helper will launch it for UI tests. `./dev.sh --package-only` stages a signed bundle in the build cache for an authorized remote installation; it includes the CLI, embedding helper, crash helper and packaged reranker. Dev uses the separate `retrace-dev` launcher, preference suite, result cache and export/deeplink routes. `RETRACE_BUILD_PATH` reuses a scratch build and `RETRACE_DEV_SIGNING_IDENTITY` selects the certificate. It refuses to replace a running dev app.
+- `./dev.sh` builds a complete app bundle, signs and verifies it, installs it at the fixed location, and launches it. Use `./dev.sh --build-only` when the native desktop helper will launch it for UI tests. `./dev.sh --package-only` stages a signed bundle in the build cache for an authorized remote installation. It builds the release configuration and strips local and Swift symbols before signing. The default lean profile includes the CLI and crash helper and must pass `scripts/check_lean_bundle.py`; `RETRACE_PROFILE=full` adds the embedding helper and the packaged reranker from Vendors/ettin-runtime/Runtime. It checks the identity can sign before building: over SSH, unlock the login keychain first (`security unlock-keychain`). Dev uses the separate `retrace-dev` launcher, preference suite, result cache and export/deeplink routes. `RETRACE_BUILD_PATH` reuses a scratch build and `RETRACE_DEV_SIGNING_IDENTITY` selects the certificate. It refuses to replace a running dev app.
 - Sign successive builds with the same certificate-backed signing identity and team, keeping the designated requirement stable. Ad-hoc signing ties identity to the binary hash and is unsuitable for preserving permissions across rebuilds. If the certificate and private key are unavailable, report the signing prerequisite instead of silently falling back to ad-hoc signing.
 - Keep a persistent development namespace for settings, library, caches, logs, Keychain items, and instance locks, separate from production. Preserve development data and permissions across normal rebuilds.
 - Build and sign on `hac-mini`. When using the authorized MacBook visual-testing fallback, transfer the prebuilt app; the fallback does not authorize builds or source edits on the MacBook.
@@ -647,9 +687,9 @@ App integration explicitly supplies the reranker enablement callback from its ap
 ### Capture-time accessibility correction
 
 - `Shared/Models/AccessibilitySnapshot.swift` is the bounded screenshot-pixel AX reference/JSON model. `CapturedFrame` carries it through native capture.
-- `Capture/Metadata/AccessibilitySnapshotCollector.swift` samples the matched visible primary window immediately after capture (750 nodes, 60 ms best-effort deadline, 128 KiB encoded cap). Unsupported/hidden/secure/occluded content is skipped; AX is never required for recording. This is not an atomic macOS screenshot/AX transaction or all-window AX coverage.
+- `Capture/Metadata/AccessibilitySnapshotCollector.swift` samples the matched visible primary window immediately after capture (2,000 nodes, 120 ms best-effort deadline, 128 KiB encoded cap; `AXManualAccessibility` is turned on for Chromium and Electron apps). Unsupported/hidden/secure/occluded content is skipped; AX is never required for recording. This is not an atomic macOS screenshot/AX transaction or all-window AX coverage.
 - `Database/Queries/AccessibilitySnapshotQueries.swift` installs the additive auxiliary table and cleanup triggers independently of numbered migrations, preserving compatibility with the pending encryption V21. Frame and bounded JSON snapshot/status insert atomically. References follow the enclosing database encryption policy without separate keys or Keychain access. Unsupported legacy encrypted references fall back to ordinary OCR. Raw AX never enters logs or diagnostic metrics.
-- OCR uses the saved reference only, before keyword redaction/indexing. `Processing/Accessibility/AccessibilityOCRCorrector.swift` preserves OCR geometry/order and adds no AX-only text. Reliable alignment can correct letters, numbers, names, and identifier tokens. Ambiguous matches stay unchanged.
+- OCR uses the saved reference only, before keyword redaction/indexing. `Processing/Accessibility/AccessibilityOCRCorrector.swift` preserves OCR geometry/order and adds no AX-only text. Separately, `Processing/TextSourcePlanner.swift` can take a window's text from the saved reference instead of OCR (see the next section). Reliable alignment can correct letters, numbers, names, and identifier tokens. Ambiguous matches stay unchanged.
 - Saved AX payloads survive pending/retry/restart and clear atomically when OCR completes, fails permanently, or stages redaction. Frame deletion removes the reference even when foreign-key enforcement is disabled. Reprocessing completed frames therefore has no old AX reference.
 - Pending/active OCR across all videos takes priority over starting video rewrites; active rewrites finish normally. Correction metrics contain counts only, batched once per minute and worker stop.
 
@@ -670,3 +710,41 @@ CLI review fixes coordinate App and UI: result selection carries FrameSource thr
 CLI launcher operations recognize complete current/legacy wrapper contents before replacing or removing a command. Unknown files, symlinks, and unreadable entries are conflicts; administrator commands repeat the ownership check after authorization. Existing launcher-operation metrics cover conflicts.
 
 CLI config writes reject non-finite numeric values and validate excluded-app JSON against the capture/Settings schema before changing defaults. Invalid input preserves existing settings; [] explicitly clears exclusions. The Xcode App framework declares SwiftyChrono directly, and the bundled CLI Release target enables hardened runtime.
+
+### Lean profile, storage cap and external library drive
+
+- `RETRACE_PROFILE=lean` is the default for SwiftPM, `dev.sh` and `create-release.sh`. A lean app carries no embedding helper, reranker runtime or torch, and `scripts/check_lean_bundle.py` rejects one that does or that passes 45 MiB. Smart Search returns through `RETRACE_PROFILE=full` or a plugin pack under `<storage root>/plugins/SmartSearch/` (`Shared/SmartSearchPlugin.swift`). Plugin executables must be validly signed by the running app's own team, so Dev builds do not trust plugins signed for release, and an unsigned or ad-hoc build trusts none.
+- `storage.maxStorageGB` defaults to 10 GB (0 turns the cap off) and `capture.keepFramesOnMouseMovement` to false. Retention cleanup runs `App/StorageCapEnforcer.swift`: while `chunks/`, `stills/`, `wal/` and the database pass the cap, it purges the oldest pixels down to 90% of it, finalized videos (aged by their oldest frame) and HEIC stills merged oldest first. It skips files and stills from the last 24 hours and anything with a frame that still needs pixels (OCR not final, or a rewrite pending). A purge clears `frame.videoId` or `frame.stillPath` and sets `frame.mediaKind = 'none'`, so text, search, tags and metadata stay while the timeline has no image and OCR reprocessing refuses those frames. File deletions retry from `retention-pending-pixel-purges.json`. New databases use `auto_vacuum=INCREMENTAL`; cleanup returns free pages with `PRAGMA incremental_vacuum` instead of a full `VACUUM`.
+- The library can live on an external drive. `AppPaths.storageVolumeStatus` reads the mount table, so a folder left at `/Volumes/<name>` without the drive never counts as the drive. Without it, startup waits on a "Storage Drive Not Connected" alert that retries by itself, recording refuses to start, and the CLI exits 69 with `storage_unavailable`. `App/StorageVolumeMonitor.swift` pauses recording when the drive is asked to eject and resumes after 20 seconds if the eject is refused, which it is while the database is open. When the drive disappears the app relaunches at once and records the metric at the next launch: SQLite's memory-mapped WAL index on a vanished volume raises SIGBUS on the next read, so nothing touches the database after a disconnect.
+- `UI/Info.plist` sets `SUEnableAutomaticChecks` to false: Sparkle neither asks nor checks on its own unless the user has already chosen automatic checks.
+
+### Event-driven capture, accessibility-first text and CJK search
+
+- Capture, Shared, Processing, Database, Search and App coordinate this. Shared carries the new types: `CaptureSchedulingMode` (`captureMode`: `event` default, `timer`), `CapturePixelDensity` (`capturePixelDensity`: `nominal` default, `native`), new `FrameCaptureTrigger` values (`app_switch`, `window_focus`, `title`, `click`, `typing_pause`, `scroll_settle`, `clipboard`, `heartbeat`; legacy values still decode), `CapturedFrame.ocrImage`, `ExtractedText.textSource`, `AccessibilityTextQualityRegistry`, `RecentCapturedFrameCache`, `CJKSearchText`, and `ProcessingProtocol.extractTextWithoutPixels` / `extractTextWithOCRGeometry`.
+- Preferences: a stored `captureIntervalSeconds` other than 2 s without an explicit `captureMode` keeps the fixed timer, so existing custom intervals behave as before. `captureOnMouseClick` now defaults to true. `captureResolution` (Original, 4K, 1080p, 720p) caps the stored size; Original means no cap. The CLI exposes `capture.mode`, `capture.pixelDensity`, the three input triggers and `capture.heartbeatSeconds`; Settings > Capture > When to Capture has the same controls.
+- Click, typing and scroll triggers need Input Monitoring for the listen-only event tap, which records event kinds only and never prompts. Without it they are inactive and the other triggers continue.
+- Frames whose AX text comes from the saved reference complete without loading an image. Frames needing OCR are read from the in-memory capture when it is still cached, else from the video or the capture WAL. Keyword redaction on AX-derived text re-reads the frame with OCR geometry before burning boxes.
+- Daily metrics: `capture_trigger_counts` (per trigger, kept, deduplicated, heartbeat suspended) and `text_source_split` (AX-only, mixed and OCR frames, quality samples, skipped image loads, in-memory and high-density images), both count-only and written once a minute; `mouse_click_capture` outcomes are batched with counts.
+- Search: `searchRanking` gains a `cjk` bigram column, added to existing libraries by a one-time rebuild at first launch (`Database/Queries/CJKSearchIndexQueries.swift`); queries with CJK match bigram phrases there. Default OCR languages are `["zh-Hans", "en-US"]` with automatic language detection.
+
+### Hybrid storage, idle compaction and pixel retention
+
+- Shared, Database, Storage, Processing, App and UI coordinate this. Shared carries `StorageMode` (`storageMode`: `hybrid` default, `leanVideo`, `eventStills`, `textOnly`), `FrameMediaKind`, `StillFrameCodec`, the still-frame defaults on `StorageProtocol` and `StillFrameRedaction`. V23 adds `frame.mediaKind` (`video`, `still`, `none`; default `video`) and `frame.stillPath` with partial indexes. The CLI exposes `storage.mode` and `storage.pixelRetentionDays` (default 30, 0 keeps pixels as long as text); Settings > Storage > Screen Images has the same controls, and resetting storage settings restores both defaults.
+- Capture: in the still modes a frame the capture WAL did not take is saved by `AppCoordinator.persistStillModeFrame`: its row (`mediaKind` still, or none in textOnly), the in-memory hand-off to OCR, then the HEIC through `writeStillFrame` (refused while the library volume is unmounted), then `setStillLocation` makes it readable and it is queued for OCR at once. No video writer, capture WAL or JPEG timeline still is involved. A failed still write keeps the frame as text only. Journaled frames captured before a mode switch finish on video, and a switch rotates the writers and the journal. `leanVideo` encodes capture segments at the explicit `StorageMode.leanVideoTargetBitrate`. Recording start adopts stills whose path a crash left unrecorded, readies text-only frames left unreadable, and finishes still deletions recorded in `frame-deletion-pending-stills.json`.
+- Reads: `.heic` paths dispatch to ImageIO in `StorageManager.readFrameFromPath*`, `HEVCStorageExtractor` and the processing queue; still frames never mount AVPlayer (`UI/Components/StillFrameImageLoader.swift` decodes off the main thread). Search rows use `COALESCE(v.path, f.stillPath)`. Exporting a still (`AppCoordinator.exportFrameImage`, behind the CLI image export) waits until OCR and any redaction are final (error 425). A redaction rewrites the HEIC atomically (scrambled or permanently blacked out); the reversible scramble survives HEIC at quality 0.5 and the 0.8 JPEG readers hand out (`StillStorageTests`).
+- Compaction (`App/StillCompactor.swift`, hybrid only, checked every 5 minutes, while idle at least `compactionIdleSeconds` on AC power with the library mounted): final stills older than `compactionHotWindow` (6 h), up to 600 a pass, grouped per display and pixel size into videos of at most 150 frames, frame `i` = still `i` oldest first, encoded at `StorageMode.compactionTargetBitrate`. Order: encode into `temp/compaction-<id>.mp4`; record the `chunks/` path in `compaction-pending-videos.json` and move it there durably; record the HEIC paths in `compaction-pending-stills.json`; one transaction inserts the video and moves the frames (only while each is still a final still at the encoded path); settle both journals (a video without a row goes, a HEIC no frame points at goes). Every pass settles the journals and removes stale temp output first.
+- Bitrate: segments use 30 fps timing whatever the capture rate, so an explicit bitrate is a budget per 30 kept frames. Measured at 1440x900 1x with 13 px text and real Vision OCR (`HEVCLegibilityTests`, sweep with `RETRACE_LEGIBILITY_SWEEP=1`): HEIC q0.5 keeps 99.9% of tokens at about 104 KB a frame; HEVC keeps 80% at 2 Mbps, 97% at 3 Mbps and 99.8% at 6 Mbps in a typical session (one 150-frame group), and 27%, 62% and 99.0% when every frame is a different screen, at about 30 KB a frame for 6 Mbps. 6 Mbps is the production rate for compaction and `leanVideo`.
+- Retention: `RetentionManager.expirePixels` removes pixels older than `pixelRetentionDays` (or the text cutoff, if later) through the pixel purge journal: stills are released then deleted, videos whose every frame is older go; frames keep OCR, accessibility and search text and become `mediaKind = 'none'`. Only final frames lose pixels. `sweepOrphanStills` deletes unreferenced stills older than 24 hours, except those of frames awaiting recovery. The storage cap counts `stills/` and `wal/` as above, then `PRAGMA incremental_vacuum` runs when anything was purged.
+- Daily metrics: `storage_mode_changed` (from, to, source), `pixel_retention_expired` (retentionDays, expiredStills, expiredVideos, reclaimedBytes), `still_compaction` (outcome, frames, videos, stillBytes, videoBytes, skippedGroups, missingStills, targetBitrate), and `purgedStills` on `storage_cap`; all counts only.
+
+### AI agent access and the Lite settings
+
+- App, Database, Processing, Shared and UI coordinate this. There is no HTTP server: agents use `retrace mcp` (stdio) and `retrace sql`, and the CLI's JSON commands.
+- Gate: `enableRetraceCLI` (`cli.enabled`) and `enableAgentAccess` (`agents.enabled`) must both be on; both are off by default. Settings > Advanced > AI Agents asks before turning access on, turns on the CLI switch with it, and shows a copyable `claude mcp add <name> -- <bundled RetraceCLI> mcp`. With access off, `sql` and `mcp` exit 77 (`agent_access_disabled`, message on stderr) before opening anything; if access is turned off during an MCP session, tool calls return that error while `initialize` and `tools/list` still answer.
+- `retrace sql "<SELECT>" [--csv]` opens only `SQLiteReadOnlyConnectionFactory.makeAgentConnection` (with the Keychain SQLCipher key when encryption is on), never `AppCoordinator`. `Database/AgentSQLEngine.swift` creates TEMP views over secret inner views with a random suffix before `query_only`, and its authorizer allows reads of the three public views only: no writes, PRAGMA, ATTACH, schema tables, other tables or functions such as `load_extension`. Column-less reads (`count(*)`, `EXISTS`) are allowed for the views, CTEs and subqueries but never for a table of the library (a CTE named like one is refused too); the inner views keep a real column of each joined table in use so that flattening never produces such a read. One statement, no EXPLAIN, 2 s timeout (progress handler), 1,000 rows and 4 MiB per result (`truncated`), error text scrubbed of inner names. JSON by default. Exit codes: 65 rejected SQL, 66 database unavailable, 69 library drive not mounted, 77 access off.
+- Views: `agent_frames` (frameId, createdAt, createdAtMs, segmentId, appBundleID, appName, windowTitle, url, captureTrigger, mediaKind, textSource, textStatus, displayID, isFocused, isStarred), `agent_text` (frame columns plus the indexed text and otherText of the frames `agent_frames` lists) and `agent_apps` (per-app segment and frame counts, active seconds, first and last seen). Hidden segments and frames being deleted are left out; redacted text stays blank; no image path is exposed. `textStatus` is `final` only where the image export would accept the frame (completed without a pending redaction, or rewrite done), `redacting`, `failed` or `pending` otherwise. `frame.textSource` (`ocr`, `accessibility`, `merged`) is an additive column installed by `FrameQueries.ensureTextSourceColumn` at database initialization (not a numbered migration) and set by the processing queue when text is indexed; older frames read NULL.
+- `retrace mcp` (`App/CLI/RetraceMCPServer.swift`): newline-delimited JSON-RPC 2.0 on stdin/stdout with `initialize` (2025-06-18, 2025-03-26, 2024-11-05), `notifications/initialized`, `ping`, `tools/list` and `tools/call`. Tools, all read-only: `search`, `frames_around`, `frame_text`, `frame_image` (JPEG, `max_px`, default 1,568), `usage` and `sql`. The library opens once per session (warmed at `initialize`). Native frames that the views hide are refused or dropped in every tool. `frame_image` asks the running app through the existing image-export IPC only when the frame's `textStatus` is `final`; the app's `exportFrameImage` repeats the check for stills (error 425), and the server never reads a still or video file itself. With the library drive missing, `mcp` still starts and each tool call returns `storage_unavailable` (counted as `unavailable`) until the drive is back; once open, a session keeps the library open, which blocks ejecting its drive just as the app does.
+- Metrics: agent sessions write no `searches`, `filtered_search_query` or `cli_command_invoked` rows and leave the terminal's latest-results file alone. Counts per surface, tool and outcome go to `agentPendingMetricCounts` in the settings suite (at most 256 keys) and become `agent_mcp_request` and `agent_sql_query` rows (metadata `{surface, tool?, outcome, count}`) when an initialized CLI or the app flushes them; the MCP server flushes at most once a minute and at exit. Settings writes `agent_access_action` (enabled, disabled, copied_mcp_command) and `settings_value_changed` (settingKey, value, source) for the new controls.
+- Settings: Storage has Library Drive (location, mounted or not, free space, usage against the cap, folder picker disabled while recording; a new folder applies after a restart, which the card offers) and Screen Images (storage mode with hybrid recommended, pixel retention 30 days by default, storage limit 10 GB by default; shortening either asks first). Capture has When to Capture (on activity or fixed interval, 1x or Retina 2x, typing, scroll and clipboard triggers, heartbeat 5 s to 2 min). Power has OCR Languages: `VisionOCR.supportedRecognitionLanguages` keeps only codes Vision reads (a bare `ja` becomes Vision's `ja-JP`) and the change applies after a restart. Lean builds show the Smart Search plugin card (not bundled, about 577 MB saved, plugin folder and its signature state) instead of switches that cannot work.
+- Storage estimate (`SettingsView.captureStorageEstimateRange`): kept frames per active hour from the enabled triggers (or the fixed interval), times the storage mode's measured bytes per frame (104 KB HEIC, 30 KB 6 Mbps HEVC, none for text only, and hybrid's six hot hours as HEIC), plus 4 KB of text a frame, over 8 active hours a day for pixel and text retention within 30 days, times 3 for Retina 2x, capped at the storage limit. `CaptureIntervalSettingsTests` covers it.
+- Testing: `RETRACE_SETTINGS_SUITE=io.retrace.tests.<name>` (DEBUG builds only, the prefix is required) points `AppPaths.settingsSuiteName` at a scratch preference suite, so smoke tests never touch the user's settings; combine it with `RETRACE_STORAGE_ROOT`.

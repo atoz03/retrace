@@ -22,6 +22,15 @@ struct SemanticSearchSettingsCard: View {
     }
 
     var body: some View {
+        if model.isAvailableInBuild == false {
+            // A lean build without the plugin pack: say where it goes instead of showing switches that cannot work.
+            SmartSearchPluginCard(onOpenFolder: { model.recordPluginFolderOpened() })
+        } else {
+            switchesCard
+        }
+    }
+
+    private var switchesCard: some View {
         ModernSettingsCard(title: "Smarter Search", icon: "sparkle.magnifyingglass") {
             VStack(alignment: .leading, spacing: 12) {
                 SmarterSearchModelDetails()

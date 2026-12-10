@@ -52,6 +52,7 @@ extension SettingsView {
             kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true
         ]
         _ = AXIsProcessTrustedWithOptions(options)
+        openAccessibilitySettings()
 
         Task {
             for _ in 0..<30 {
@@ -76,22 +77,22 @@ extension SettingsView {
         let requested = CGRequestListenEventAccess()
         let grantedAfterRequest = requested || checkListenEventAccess()
         hasListenEventAccess = grantedAfterRequest
+        if !grantedAfterRequest {
+            openListenEventSettings()
+        }
         return grantedAfterRequest
     }
 
     func openScreenRecordingSettings() {
-        let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
-        NSWorkspace.shared.open(url)
+        SystemSettingsOpener.openScreenRecordingSettings()
     }
 
     func openAccessibilitySettings() {
-        let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
-        NSWorkspace.shared.open(url)
+        SystemSettingsOpener.openAccessibilitySettings()
     }
 
     func openListenEventSettings() {
-        let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")!
-        NSWorkspace.shared.open(url)
+        SystemSettingsOpener.openListenEventSettings()
     }
 
     func openAutomationSettings() {

@@ -19,12 +19,15 @@ extension SettingsView {
         case "general.updates": updatesCard
         case "general.startup": startupCard
         case "general.appearance": appearanceCard
+        case "capture.triggers": captureTriggersCard
         case "capture.rate": captureRateCard
         case "capture.menuBarIcon": menuBarIconCard
         case "capture.compression": compressionCard
         case "capture.pauseReminder": pauseReminderCard
         case "capture.inPageURLs": inPageURLCollectionCard
         case "storage.rewindData": rewindDataCard
+        case "storage.libraryDrive": libraryDriveCard
+        case "storage.screenImages": screenImagesCard
         case "storage.databaseLocations": databaseLocationsCard
         case "storage.retentionPolicy": retentionPolicyCard
         case "exportData.comingSoon": comingSoonCard
@@ -34,10 +37,12 @@ extension SettingsView {
         case "privacy.quickDelete": quickDeleteCard
         case "privacy.permissions": permissionsCard
         case "power.ocrProcessing": ocrProcessingCard
+        case "power.ocrLanguages": ocrLanguagesCard
         case "power.powerEfficiency": powerEfficiencyCard
         case "power.appFilter": appFilterCard
         case "tags.manageTags": manageTagsCard
         case "advanced.semanticSearch": semanticSearchCard
+        case "advanced.aiAgents": aiAgentsCard
         case "advanced.multiMonitorRecording": multiMonitorRecordingCard
         case "advanced.cache": cacheCard
         case "advanced.timeline": timelineCard

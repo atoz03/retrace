@@ -52,6 +52,8 @@ public enum CLICommand: Sendable, Equatable {
     case inspect(CLIInspectRequest)
     case help(CLIHelpRequest)
     case completions(CLICompletionsRequest)
+    case sql(CLISQLRequest)
+    case mcp
 
     public var name: String {
         switch self {
@@ -79,6 +81,10 @@ public enum CLICommand: Sendable, Equatable {
             return "help"
         case .completions:
             return "completions"
+        case .sql:
+            return "sql"
+        case .mcp:
+            return "mcp"
         }
     }
 }
@@ -360,6 +366,21 @@ public enum CLIAppsRequest: Sendable, Equatable {
         case .list:
             return "list"
         }
+    }
+}
+
+public enum CLISQLFormat: String, Sendable, Equatable {
+    case json
+    case csv
+}
+
+public struct CLISQLRequest: Sendable, Equatable {
+    public let query: String
+    public let format: CLISQLFormat
+
+    public init(query: String, format: CLISQLFormat = .json) {
+        self.query = query
+        self.format = format
     }
 }
 

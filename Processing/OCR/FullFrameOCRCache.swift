@@ -30,6 +30,9 @@ public actor FullFrameOCRCache {
     private var currentOCRRegions: [CGRect]?
     private var currentDisplayID: UInt32 = 0
     private var processedFrame = false
+    /// Windows whose text came from accessibility on the last frame. They have no
+    /// cached OCR, so the next frame that reads them with OCR must treat them as changed.
+    private var skippedWindowIndices: Set<Int> = []
 
     /// Statistics
     private var hitCount: Int = 0
@@ -143,7 +146,12 @@ public actor FullFrameOCRCache {
         cachedRegions = []
         processedFrame = false
         cachedTileGrid = []
+        skippedWindowIndices = []
     }
+
+    func skippedWindows() -> Set<Int> { skippedWindowIndices }
+
+    func setSkippedWindows(_ indices: Set<Int>) { skippedWindowIndices = indices }
 
     /// Get cache statistics
     public func getStats() -> (hits: Int, misses: Int, regionCount: Int, hitRate: Double) {

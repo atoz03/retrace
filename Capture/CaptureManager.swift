@@ -49,6 +49,16 @@ struct WindowChangeEvent: Sendable {
     let observedAt: Date
     let activatedApp: CaptureAppSnapshot?
     let workspaceFrontmostApp: CaptureAppSnapshot?
+    /// The AX observer reported a title change rather than a focus change or move.
+    var titleChanged = false
+
+    /// Stored trigger for captures caused by this event.
+    var kind: FrameCaptureTrigger {
+        switch source {
+        case .appActivation: return .appSwitch
+        case .axActivation: return titleChanged ? .title : .windowFocus
+        }
+    }
 }
 
 private struct WindowChangeSignature: Sendable {
@@ -102,8 +112,9 @@ protocol CaptureDisplaySwitchMonitoring: Actor {
     func stopMonitoring() async
 }
 
+/// Input timing source (clicks, key presses, scrolls); kinds only, never content.
 protocol CaptureMouseClickMonitoring: Actor {
-    func setOnLeftMouseUp(_ callback: (@Sendable () async -> Void)?)
+    func setOnInputEvent(_ callback: (@Sendable (CaptureInputEvent) async -> Void)?)
     func startMonitoring() async -> Bool
     func stopMonitoring() async
 }
@@ -120,13 +131,28 @@ struct CaptureSchedulingConfiguration: Sendable {
     let mouseClickSettleDelay: TimeInterval
     let windowChangeSettleDelay: TimeInterval
     let startWithImmediateIntervalCapture: Bool
+    /// Event-driven input settles (typing pause, scroll settle, clipboard check).
+    var input = CaptureInputDebouncer()
+    /// Event-driven keep-alive captures.
+    var heartbeat = CaptureHeartbeatPolicy()
+    /// Count-only trigger metrics are reported at most this often (and at stop).
+    var triggerMetricInterval: TimeInterval = 60
 
     static let production = CaptureSchedulingConfiguration(
-        minimumInterCaptureInterval: 0.3,
+        minimumInterCaptureInterval: 1.0,
         mouseClickSettleDelay: 0.15,
         windowChangeSettleDelay: 0.15,
         startWithImmediateIntervalCapture: true
     )
+}
+
+/// Per-trigger capture counts for one reporting window; counts only.
+public struct CaptureTriggerCountsReport: Sendable, Equatable {
+    public let mode: String
+    /// Kept captures per stored trigger (`FrameCaptureTrigger` raw values).
+    public let kept: [String: Int]
+    public let deduped: Int
+    public let heartbeatSuspended: Int
 }
 
 public enum MouseClickCaptureOutcome: String, Sendable {
@@ -146,14 +172,56 @@ public actor CaptureManager: CaptureProtocol {
 
     private enum CaptureTrigger: Sendable, Equatable {
         case mouseClick
-        case windowChange
+        /// `.appSwitch`, `.windowFocus` or `.title`.
+        case windowChange(FrameCaptureTrigger)
+        case typingPause
+        case scrollSettle
+        case clipboard
+        /// Fixed timer (timer mode).
         case interval
+        /// Adaptive keep-alive (event-driven mode).
+        case heartbeat
 
         var priority: Int {
             switch self {
-            case .mouseClick: return 3
-            case .windowChange: return 2
-            case .interval: return 1
+            case .mouseClick: return 5
+            case .windowChange: return 4
+            case .typingPause, .scrollSettle, .clipboard: return 3
+            case .interval, .heartbeat: return 1
+            }
+        }
+
+        var isWindowChange: Bool {
+            if case .windowChange = self { return true }
+            return false
+        }
+
+        /// Settled-input triggers wait out the minimum spacing instead of being
+        /// dropped: the state they capture only exists once input has stopped.
+        var defersDuringRefractory: Bool {
+            switch self {
+            case .typingPause, .scrollSettle, .clipboard: return true
+            default: return false
+            }
+        }
+
+        /// Triggers caused by the user's own input on the focused display.
+        var followsActiveDisplay: Bool {
+            switch self {
+            case .mouseClick, .typingPause, .scrollSettle, .clipboard: return true
+            default: return false
+            }
+        }
+
+        var stored: FrameCaptureTrigger {
+            switch self {
+            case .mouseClick: return .click
+            case .windowChange(let kind): return kind
+            case .typingPause: return .typingPause
+            case .scrollSettle: return .scrollSettle
+            case .clipboard: return .clipboard
+            case .interval: return .interval
+            case .heartbeat: return .heartbeat
             }
         }
 
@@ -163,7 +231,7 @@ public actor CaptureManager: CaptureProtocol {
                 return configuration.mouseClickSettleDelay
             case .windowChange:
                 return configuration.windowChangeSettleDelay
-            case .interval:
+            case .typingPause, .scrollSettle, .clipboard, .interval, .heartbeat:
                 return 0
             }
         }
@@ -172,9 +240,11 @@ public actor CaptureManager: CaptureProtocol {
 
     private struct PendingCapture: Sendable {
         let trigger: CaptureTrigger
-        let fireTime: Date
+        var fireTime: Date
         let windowChangeEvent: WindowChangeEvent?
         let windowChangeSignature: WindowChangeSignature?
+        /// Waits for the end of the minimum capture spacing instead of being dropped.
+        var defersDuringRefractory = false
     }
 
     private var multiDisplayBackends: [UInt32: CGWindowListCapture] = [:]
@@ -190,6 +260,20 @@ public actor CaptureManager: CaptureProtocol {
     private let schedulingConfiguration: CaptureSchedulingConfiguration
     private let permissionCheck: @Sendable () async -> Bool
     private let now: @Sendable () -> Date
+    private let activityProbe: any CaptureActivityProbing
+
+    // Event-driven scheduling state. Input is recorded as kinds and times only.
+    private var inputDebouncer = CaptureInputDebouncer()
+    private var inputDeadlineTask: Task<Void, Never>?
+    private var inputDeadlineTarget: Date?
+    private var lastObservedInputAt: Date?
+    private var lastPasteboardChangeCount: Int?
+    private var inputDeadlineToken: UInt64 = 0
+    private var triggerCounter = CaptureTriggerCounter()
+    private var lastTriggerMetricFlushAt: Date?
+    private var heartbeatSuspended = false
+    /// Exact repeats discarded before pixel conversion (diagnostics and tests).
+    private(set) var fastSkippedCaptureCount = 0
 
     private var currentConfig: CaptureConfig
     private var lastKeptCandidate: CaptureFrameCandidate?
@@ -257,6 +341,8 @@ public actor CaptureManager: CaptureProtocol {
     nonisolated(unsafe) public var onCaptureStopped: (@Sendable () async -> Void)?
     nonisolated(unsafe) public var onCaptureObserved: (@Sendable (Date, String) async -> Void)?
     nonisolated(unsafe) public var onMouseClickCaptureOutcome: (@Sendable (MouseClickCaptureOutcome, Date) async -> Void)?
+    /// Count-only per-trigger capture totals, about once a minute and at stop.
+    nonisolated(unsafe) public var onCaptureTriggerCounts: (@Sendable (CaptureTriggerCountsReport, Date) async -> Void)?
     private var onConferenceFramePrivacyEvent: (@Sendable (ConferenceFramePrivacyEvent) async -> Void)?
 
     public init(config: CaptureConfig = .default) {
@@ -271,6 +357,8 @@ public actor CaptureManager: CaptureProtocol {
         self.schedulingConfiguration = .production
         self.permissionCheck = { await PermissionChecker.hasScreenRecordingPermission() }
         self.now = { Date() }
+        self.activityProbe = SystemCaptureActivityProbe()
+        self.inputDebouncer = CaptureSchedulingConfiguration.production.input
     }
 
     init(
@@ -283,7 +371,8 @@ public actor CaptureManager: CaptureProtocol {
         appInfoProvider: any CaptureAppInfoProviding = AppInfoProvider(),
         schedulingConfiguration: CaptureSchedulingConfiguration = .production,
         now: @escaping @Sendable () -> Date = { Date() },
-        permissionCheck: @escaping @Sendable () async -> Bool = { await PermissionChecker.hasScreenRecordingPermission() }
+        permissionCheck: @escaping @Sendable () async -> Bool = { await PermissionChecker.hasScreenRecordingPermission() },
+        activityProbe: any CaptureActivityProbing = SystemCaptureActivityProbe()
     ) {
         self.currentConfig = config
         self.cgWindowListCapture = cgWindowListCapture
@@ -295,6 +384,8 @@ public actor CaptureManager: CaptureProtocol {
         self.schedulingConfiguration = schedulingConfiguration
         self.permissionCheck = permissionCheck
         self.now = now
+        self.activityProbe = activityProbe
+        self.inputDebouncer = schedulingConfiguration.input
     }
 
     public func hasPermission() async -> Bool {
@@ -340,10 +431,13 @@ public actor CaptureManager: CaptureProtocol {
         resetCaptureState()
 
         await startDisplaySwitchMonitoring(initialDisplayID: activeDisplayID)
-        await configureMouseClickMonitoring(enabled: config.captureOnMouseClick)
+        await configureMouseClickMonitoring(enabled: Self.wantsInputMonitoring(config))
+        if config.schedulingMode == .eventDriven {
+            lastPasteboardChangeCount = await activityProbe.pasteboardChangeCount()
+        }
 
         if intervalCaptureEnabled(), schedulingConfiguration.startWithImmediateIntervalCapture {
-            enqueueCapture(trigger: .interval, requestedAt: now())
+            enqueueCapture(trigger: periodicTrigger, requestedAt: now())
         } else if intervalCaptureEnabled() {
             scheduleNextIntervalCapture(from: now())
         }
@@ -368,6 +462,11 @@ public actor CaptureManager: CaptureProtocol {
         scheduledCaptureTask?.cancel()
         scheduledCaptureTask = nil
         pendingCapture = nil
+        inputDeadlineTask?.cancel()
+        inputDeadlineTask = nil
+        inputDeadlineTarget = nil
+        inputDebouncer.reset()
+        flushTriggerCounts(force: true)
         let channel = frameChannel
         if drain {
             // The consumer remains alive while the in-flight screenshot finishes
@@ -443,7 +542,11 @@ public actor CaptureManager: CaptureProtocol {
         if _isCapturing {
             try await cgWindowListCapture.updateConfig(config)
             for backend in multiDisplayBackends.values { try await backend.updateConfig(config) }
-            await configureMouseClickMonitoring(enabled: config.captureOnMouseClick)
+            await configureMouseClickMonitoring(enabled: Self.wantsInputMonitoring(config))
+            if config.schedulingMode != .eventDriven {
+                clearInputDeadlines()
+                heartbeatSuspended = false
+            }
             cancelDisabledPendingRequestIfNeeded()
             scheduleNextIntervalCapture(from: lastActualCaptureTime ?? now())
         }
@@ -506,6 +609,12 @@ public actor CaptureManager: CaptureProtocol {
         hasReportedMouseMonitorUnavailable = false
         mouseClickMonitoringNeedsRetry = false
         isCaptureExecutionInFlight = false
+        clearInputDeadlines()
+        lastObservedInputAt = nil
+        lastPasteboardChangeCount = nil
+        heartbeatSuspended = false
+        triggerCounter = CaptureTriggerCounter()
+        lastTriggerMetricFlushAt = now()
         stats = CaptureStatistics(
             totalFramesCaptured: 0,
             framesDeduped: 0,
@@ -528,10 +637,16 @@ public actor CaptureManager: CaptureProtocol {
         await displaySwitchMonitor.startMonitoring(initialDisplayID: initialDisplayID)
     }
 
+    /// The listen-only input tap serves click capture and, in event-driven mode,
+    /// typing-pause, scroll-settle and clipboard checks.
+    private static func wantsInputMonitoring(_ config: CaptureConfig) -> Bool {
+        config.captureOnMouseClick || config.schedulingMode == .eventDriven
+    }
+
     private func configureMouseClickMonitoring(enabled: Bool) async {
         if enabled && _isCapturing {
-            await mouseClickMonitor.setOnLeftMouseUp { [weak self] in
-                await self?.handleMouseClick()
+            await mouseClickMonitor.setOnInputEvent { [weak self] event in
+                await self?.handleInputEvent(event)
             }
             let hasFullCoverage = await mouseClickMonitor.startMonitoring()
             if hasFullCoverage {
@@ -540,12 +655,14 @@ public actor CaptureManager: CaptureProtocol {
             } else if !hasReportedMouseMonitorUnavailable {
                 mouseClickMonitoringNeedsRetry = true
                 hasReportedMouseMonitorUnavailable = true
-                reportMouseClickOutcome(.monitorUnavailable)
+                if currentConfig.captureOnMouseClick {
+                    reportMouseClickOutcome(.monitorUnavailable)
+                }
             } else {
                 mouseClickMonitoringNeedsRetry = true
             }
         } else {
-            await mouseClickMonitor.setOnLeftMouseUp(nil)
+            await mouseClickMonitor.setOnInputEvent(nil)
             await mouseClickMonitor.stopMonitoring()
             hasReportedMouseMonitorUnavailable = false
             mouseClickMonitoringNeedsRetry = false
@@ -554,7 +671,7 @@ public actor CaptureManager: CaptureProtocol {
 
     public func retryMouseClickMonitoringIfNeeded() async {
         guard _isCapturing else { return }
-        guard currentConfig.captureOnMouseClick else { return }
+        guard Self.wantsInputMonitoring(currentConfig) else { return }
         guard mouseClickMonitoringNeedsRetry else { return }
 
         await configureMouseClickMonitoring(enabled: true)
@@ -562,17 +679,192 @@ public actor CaptureManager: CaptureProtocol {
 
     public func suspendMouseClickMonitoringForPermissionLoss() async {
         guard _isCapturing else { return }
-        guard currentConfig.captureOnMouseClick else { return }
+        guard Self.wantsInputMonitoring(currentConfig) else { return }
 
         mouseClickMonitoringNeedsRetry = true
         await mouseClickMonitor.stopMonitoring()
     }
 
-    private func handleMouseClick() async {
+    /// Input arrives as a kind only; nothing about keys, positions or deltas.
+    private func handleInputEvent(_ event: CaptureInputEvent) async {
         guard _isCapturing else { return }
-        guard currentConfig.captureOnMouseClick else { return }
+        let time = now()
+        lastObservedInputAt = time
 
-        enqueueCapture(trigger: .mouseClick, requestedAt: now())
+        if event == .click, currentConfig.captureOnMouseClick {
+            enqueueCapture(trigger: .mouseClick, requestedAt: time)
+        }
+
+        guard currentConfig.schedulingMode == .eventDriven else { return }
+        if heartbeatSuspended {
+            resumeHeartbeat()
+        }
+        inputDebouncer.record(event, at: time, trackSettles: true)
+        scheduleInputDeadline()
+    }
+
+    // MARK: - Event-driven input settles
+
+    private func scheduleInputDeadline() {
+        guard let deadline = inputDebouncer.nextDeadline else {
+            inputDeadlineTask?.cancel()
+            inputDeadlineTask = nil
+            inputDeadlineTarget = nil
+            return
+        }
+        // An earlier wake-up re-evaluates and reschedules for later deadlines.
+        if inputDeadlineTask != nil, let target = inputDeadlineTarget, target <= deadline {
+            return
+        }
+        inputDeadlineTask?.cancel()
+        inputDeadlineToken &+= 1
+        let token = inputDeadlineToken
+        inputDeadlineTarget = deadline
+        inputDeadlineTask = Task { [weak self] in
+            guard let self else { return }
+            let delay = deadline.timeIntervalSince(self.now())
+            if delay > 0 {
+                try? await Task.sleep(for: Self.sleepDuration(seconds: delay), clock: .continuous)
+            }
+            guard !Task.isCancelled else { return }
+            await self.processInputDeadlines(token: token)
+        }
+    }
+
+    private func clearInputDeadlines() {
+        inputDeadlineTask?.cancel()
+        inputDeadlineTask = nil
+        inputDeadlineTarget = nil
+        inputDebouncer.reset()
+    }
+
+    private func processInputDeadlines(token: UInt64) async {
+        if token == inputDeadlineToken {
+            inputDeadlineTask = nil
+            inputDeadlineTarget = nil
+        }
+        guard _isCapturing, currentConfig.schedulingMode == .eventDriven else { return }
+
+        let due = inputDebouncer.takeDue(at: now())
+        var trigger: CaptureTrigger?
+        if due.contains(.clipboardCheck), currentConfig.captureOnClipboardChange {
+            let armedAt = inputDebouncer.clipboardArmedAt
+            let changed = await pasteboardChangedSinceLastCheck()
+            guard _isCapturing, currentConfig.schedulingMode == .eventDriven else { return }
+            // A capture taken after the input that armed the check already shows
+            // the moment of copying.
+            let capturedSinceInput = armedAt.flatMap { armed in
+                lastActualCaptureTime.map { $0 >= armed }
+            } ?? false
+            if changed, !capturedSinceInput {
+                trigger = .clipboard
+            }
+        }
+        if trigger == nil, due.contains(.typingPause), currentConfig.captureOnTypingPause {
+            trigger = .typingPause
+        }
+        if trigger == nil, due.contains(.scrollSettle), currentConfig.captureOnScrollSettle {
+            trigger = .scrollSettle
+        }
+        if let trigger {
+            enqueueCapture(trigger: trigger, requestedAt: now())
+        }
+        scheduleInputDeadline()
+    }
+
+    /// Compares the pasteboard change count with the last one seen. The
+    /// pasteboard's contents are never read.
+    private func pasteboardChangedSinceLastCheck() async -> Bool {
+        guard let count = await activityProbe.pasteboardChangeCount() else { return false }
+        defer { lastPasteboardChangeCount = count }
+        guard let previous = lastPasteboardChangeCount else { return false }
+        return count != previous
+    }
+
+    // MARK: - Adaptive heartbeat
+
+    private var periodicTrigger: CaptureTrigger {
+        currentConfig.schedulingMode == .eventDriven ? .heartbeat : .interval
+    }
+
+    private func heartbeatDecision() -> CaptureHeartbeatPolicy.Decision {
+        let observedIdle = lastObservedInputAt.map { max(0, now().timeIntervalSince($0)) }
+        let idle = [activityProbe.secondsSinceSystemInput(), observedIdle].compactMap { $0 }.min()
+        var policy = schedulingConfiguration.heartbeat
+        if let seconds = currentConfig.heartbeatIntervalSeconds {
+            policy.activeInterval = seconds
+            policy.idleInterval = max(policy.idleInterval, seconds)
+        }
+        return policy.decision(
+            secondsSinceInput: idle,
+            screenLocked: activityProbe.isScreenLocked(),
+            displayAsleep: activityProbe.isDisplayAsleep(CGDirectDisplayID(currentCaptureDisplayID ?? 0))
+        )
+    }
+
+    /// Re-checks a heartbeat when it fires. When it should not capture yet (or at
+    /// all, while idle, locked or asleep) it is rescheduled and false is returned.
+    private func heartbeatIsDue() -> Bool {
+        let time = now()
+        let next: Date
+        switch heartbeatDecision() {
+        case .suspended(let recheckAfter):
+            if !heartbeatSuspended {
+                heartbeatSuspended = true
+                triggerCounter.recordHeartbeatSuspended()
+                Log.debug("[CaptureManager] Heartbeat suspended while idle, locked or asleep", category: .capture)
+            }
+            next = time.addingTimeInterval(recheckAfter)
+        case .capture(let interval):
+            heartbeatSuspended = false
+            guard let last = lastActualCaptureTime else { return true }
+            let due = last.addingTimeInterval(interval)
+            if due <= time.addingTimeInterval(0.05) { return true }
+            next = due
+        }
+        pendingCapture = nil
+        enqueueCapture(
+            PendingCapture(trigger: .heartbeat, fireTime: next, windowChangeEvent: nil, windowChangeSignature: nil),
+            bypassRefractoryDrop: true
+        )
+        return false
+    }
+
+    private func resumeHeartbeat() {
+        heartbeatSuspended = false
+        guard intervalCaptureEnabled() else { return }
+        if let pending = pendingCapture, pending.trigger == .heartbeat {
+            pendingCapture = nil
+            reschedulePendingCaptureTask()
+        }
+        guard pendingCapture == nil else { return }
+        scheduleNextIntervalCapture(from: now())
+    }
+
+    // MARK: - Trigger metrics
+
+    private func flushTriggerCounts(force: Bool) {
+        let time = now()
+        if !force, let last = lastTriggerMetricFlushAt,
+           time.timeIntervalSince(last) < schedulingConfiguration.triggerMetricInterval {
+            return
+        }
+        lastTriggerMetricFlushAt = time
+        guard !triggerCounter.isEmpty else { return }
+        let counter = triggerCounter
+        triggerCounter = CaptureTriggerCounter()
+        guard let onCaptureTriggerCounts else { return }
+        var kept: [String: Int] = [:]
+        for (trigger, count) in counter.kept { kept[trigger.rawValue] = count }
+        let report = CaptureTriggerCountsReport(
+            mode: currentConfig.schedulingMode.rawValue,
+            kept: kept,
+            deduped: counter.deduped.values.reduce(0, +),
+            heartbeatSuspended: counter.heartbeatSuspended
+        )
+        Task {
+            await onCaptureTriggerCounts(report, time)
+        }
     }
 
     private func handleWindowChange(_ event: WindowChangeEvent) async {
@@ -648,14 +940,14 @@ public actor CaptureManager: CaptureProtocol {
 
         if event.source == .appActivation {
             enqueueCapture(
-                trigger: .windowChange,
+                trigger: .windowChange(event.kind),
                 fireTime: now(),
                 windowChangeEvent: event,
                 windowChangeSignature: decisionSignature
             )
         } else {
             enqueueCapture(
-                trigger: .windowChange,
+                trigger: .windowChange(event.kind),
                 requestedAt: now(),
                 windowChangeEvent: event,
                 windowChangeSignature: decisionSignature
@@ -700,10 +992,15 @@ public actor CaptureManager: CaptureProtocol {
         bypassRefractoryDrop: Bool = false
     ) {
         guard _isCapturing else { return }
-        guard !shouldDropRequestDuringRefractory(
+        var capture = capture
+        if shouldDeferDuringRefractory(capture) {
+            // Settled input, periodic captures and switches to another app wait for
+            // the minimum spacing; reschedulePendingCaptureTask clamps the time.
+            capture.defersDuringRefractory = true
+        } else if shouldDropRequestDuringRefractory(
             capture,
             bypassRefractoryDrop: bypassRefractoryDrop
-        ) else {
+        ) {
             if capture.trigger == .mouseClick {
                 reportMouseClickOutcome(.debounced)
             }
@@ -741,7 +1038,16 @@ public actor CaptureManager: CaptureProtocol {
         scheduledCaptureTask?.cancel()
         scheduledCaptureTask = nil
 
-        guard let capture = pendingCapture, !isCaptureExecutionInFlight else { return }
+        guard var capture = pendingCapture, !isCaptureExecutionInFlight else { return }
+        if capture.defersDuringRefractory, let lastActualCaptureTime {
+            let refractoryEndsAt = lastActualCaptureTime.addingTimeInterval(
+                schedulingConfiguration.minimumInterCaptureInterval
+            )
+            if capture.fireTime < refractoryEndsAt {
+                capture.fireTime = refractoryEndsAt
+                pendingCapture = capture
+            }
+        }
 
         scheduledCaptureTask = Task { [weak self] in
             guard let self else { return }
@@ -756,18 +1062,15 @@ public actor CaptureManager: CaptureProtocol {
     }
 
     private func executePendingCapture() async {
-        guard let capture = pendingCapture else { return }
+        guard let pending = pendingCapture else { return }
         guard !isCaptureExecutionInFlight else { return }
+        if pending.trigger == .heartbeat, !heartbeatIsDue() { return }
 
         let generation = captureGeneration
         let performance = CapturePerformanceFrame()
         let performanceStart = CapturePerformanceFrame.now()
-        performance.record(.queueDelay, milliseconds: max(0, now().timeIntervalSince(capture.fireTime) * 1000))
-        switch capture.trigger {
-        case .interval: performance.increment(.intervalTrigger)
-        case .mouseClick: performance.increment(.clickTrigger)
-        case .windowChange: performance.increment(.windowTrigger)
-        }
+        let batchStartedAt = now()
+        performance.record(.queueDelay, milliseconds: max(0, batchStartedAt.timeIntervalSince(pending.fireTime) * 1000))
         defer {
             performance.record(.total, since: performanceStart)
             let reports = pipelinePerformance.record(performance.snapshot(), at: CapturePerformanceFrame.now())
@@ -783,15 +1086,35 @@ public actor CaptureManager: CaptureProtocol {
                 isCaptureExecutionInFlight = false
                 activeCaptureTask = nil
                 if _isCapturing {
+                    // A capture taken once input had been quiet shows its result,
+                    // so pending settle captures for that input are not needed.
+                    inputDebouncer.noteCapture(at: batchStartedAt, quietPeriod: settledInputQuietPeriod)
+                    scheduleInputDeadline()
                     // Schedule once per batch, including empty discovery and
                     // batches where every display/backend fails.
                     scheduleNextIntervalCapture(from: now())
                     reschedulePendingCaptureTask()
+                    flushTriggerCounts(force: false)
                 }
             }
         }
 
-        if capture.trigger == .windowChange {
+        var capture = pending
+        // The pasteboard is also checked at heartbeats (no polling timer).
+        if pending.trigger == .heartbeat, currentConfig.schedulingMode == .eventDriven,
+           await pasteboardChangedSinceLastCheck() {
+            capture = PendingCapture(trigger: .clipboard, fireTime: pending.fireTime,
+                                     windowChangeEvent: nil, windowChangeSignature: nil)
+        }
+        guard _isCapturing, captureGeneration == generation else { return }
+        switch capture.trigger {
+        case .interval, .heartbeat: performance.increment(.intervalTrigger)
+        case .mouseClick: performance.increment(.clickTrigger)
+        case .windowChange: performance.increment(.windowTrigger)
+        case .typingPause, .scrollSettle, .clipboard: performance.increment(.inputTrigger)
+        }
+
+        if capture.trigger.isWindowChange {
             await syncCaptureDisplayIfNeeded()
         }
 
@@ -847,7 +1170,7 @@ public actor CaptureManager: CaptureProtocol {
             guard _isCapturing, captureGeneration == generation else { return }
             deduplicationByDisplay[displayID] = (lastKeptCandidate, lastKeptFrame, lastKeptMousePosition)
         }
-        if capture.trigger == .windowChange {
+        if capture.trigger.isWindowChange {
             await syncCaptureDisplayIfNeeded()
             scheduleDisplaySyncCheck()
         }
@@ -871,7 +1194,7 @@ public actor CaptureManager: CaptureProtocol {
                 )
                 if shouldDropFrame {
                     performance.increment(.dropped)
-                    if capture.trigger == .windowChange {
+                    if capture.trigger.isWindowChange {
                         await syncCaptureDisplayIfNeeded()
                         scheduleDisplaySyncCheck()
                     }
@@ -880,6 +1203,21 @@ public actor CaptureManager: CaptureProtocol {
             }
             if let windowChangeSignature = capture.windowChangeSignature {
                 lastAcceptedWindowChangeSignature = windowChangeSignature
+            }
+            // Same window, title, saved AX text and exact native pixels as the last
+            // kept frame: the similarity check could only discard it, so skip the
+            // BGRA conversion and comparison. Mouse-movement keeps still compare.
+            if currentConfig.adaptiveCaptureEnabled,
+               currentConfig.deduplicationThreshold < 1,
+               !currentConfig.keepFramesOnMouseMovement,
+               lastKeptFrame != nil,
+               let previous = lastKeptCandidate,
+               candidate.isUnchanged(from: previous) {
+                performance.increment(.fastSkipped)
+                performance.increment(.deduplicated)
+                fastSkippedCaptureCount += 1
+                recordDeduplicatedCapture(trigger: capture.trigger, timestamp: candidate.timestamp)
+                return
             }
             // An exact native-pixel duplicate would have similarity 1. Reuse the
             // prior BGRA bytes and preserve the normal mouse/threshold decision.
@@ -904,12 +1242,17 @@ public actor CaptureManager: CaptureProtocol {
                     width: frame.width, height: frame.height, bytesPerRow: frame.bytesPerRow,
                     metadata: frame.metadata, accessibilitySnapshot: frame.accessibilitySnapshot
                 )
-                let kept = await handleCapturedFrame(synchronizedFrame, trigger: capture.trigger)
+                // The optional OCR copy is converted only for frames that are kept.
+                let kept = await handleCapturedFrame(
+                    synchronizedFrame,
+                    trigger: capture.trigger,
+                    ocrImage: { candidate.materializeOCRImage() }
+                )
                 guard _isCapturing, captureGeneration == generation else { return }
                 performance.record(.deduplication, since: handlingStart)
                 performance.increment(kept ? .kept : .deduplicated)
                 if kept {
-                    lastKeptCandidate = candidate
+                    lastKeptCandidate = candidate.droppingOCRImage()
                     updateCaptureMemoryLedger(currentFrameBytes: 0)
                 }
             } else {
@@ -922,8 +1265,7 @@ public actor CaptureManager: CaptureProtocol {
     }
 
     private func displayIDForCapture(trigger: CaptureTrigger) async -> UInt32 {
-        switch trigger {
-        case .mouseClick:
+        if trigger.followsActiveDisplay {
             let (activeDisplayID, hasPermission) = await displayMonitor.getActiveDisplayIDWithPermissionStatus()
             if hasPermission {
                 return activeDisplayID
@@ -932,25 +1274,60 @@ public actor CaptureManager: CaptureProtocol {
                 return currentCaptureDisplayID
             }
             return activeDisplayID
-        case .windowChange, .interval:
-            if let currentCaptureDisplayID {
-                return currentCaptureDisplayID
-            }
-            return await displayMonitor.getActiveDisplayID()
         }
+        if let currentCaptureDisplayID {
+            return currentCaptureDisplayID
+        }
+        return await displayMonitor.getActiveDisplayID()
     }
 
+    /// Timer mode: the fixed interval. Event-driven mode: the adaptive heartbeat,
+    /// re-checked when it fires.
     private func scheduleNextIntervalCapture(from referenceTime: Date) {
         guard _isCapturing else { return }
         guard intervalCaptureEnabled() else { return }
 
+        let fireTime: Date
+        switch currentConfig.schedulingMode {
+        case .timer:
+            fireTime = referenceTime.addingTimeInterval(currentConfig.captureIntervalSeconds)
+        case .eventDriven:
+            switch heartbeatDecision() {
+            case .capture(let interval):
+                fireTime = referenceTime.addingTimeInterval(interval)
+            case .suspended(let recheckAfter):
+                fireTime = now().addingTimeInterval(recheckAfter)
+            }
+        }
         let capture = PendingCapture(
-            trigger: .interval,
-            fireTime: referenceTime.addingTimeInterval(currentConfig.captureIntervalSeconds),
+            trigger: periodicTrigger,
+            fireTime: fireTime,
             windowChangeEvent: nil,
             windowChangeSignature: nil
         )
         enqueueCapture(capture, bypassRefractoryDrop: true)
+    }
+
+    /// A capture this long after the last key press or scroll shows its result.
+    private var settledInputQuietPeriod: TimeInterval {
+        let input = schedulingConfiguration.input
+        return min(input.typingPauseDelay, input.scrollSettleDelay, input.clipboardCheckDelay)
+    }
+
+    private func shouldDeferDuringRefractory(_ capture: PendingCapture) -> Bool {
+        switch capture.trigger {
+        case .typingPause, .scrollSettle, .clipboard, .interval, .heartbeat:
+            return true
+        case .windowChange(.appSwitch):
+            // Switching to another app than the last kept frame shows new content;
+            // it waits for the spacing rather than being lost.
+            guard let app = capture.windowChangeEvent?.activatedApp
+                    ?? capture.windowChangeEvent?.workspaceFrontmostApp else { return false }
+            guard let previous = lastKeptFrame?.metadata else { return true }
+            return !app.matches(bundleID: previous.appBundleID, appName: previous.appName)
+        case .mouseClick, .windowChange:
+            return false
+        }
     }
 
     private func waitForExpectedAppMatch(
@@ -1009,8 +1386,10 @@ public actor CaptureManager: CaptureProtocol {
             shouldCancel = !currentConfig.captureOnMouseClick
         case .windowChange:
             shouldCancel = !currentConfig.captureOnWindowChange
-        case .interval:
-            shouldCancel = !intervalCaptureEnabled()
+        case .interval, .heartbeat:
+            shouldCancel = !intervalCaptureEnabled() || pendingCapture.trigger != periodicTrigger
+        case .typingPause, .scrollSettle, .clipboard:
+            shouldCancel = currentConfig.schedulingMode != .eventDriven
         }
 
         guard shouldCancel else { return }
@@ -1058,7 +1437,8 @@ public actor CaptureManager: CaptureProtocol {
 
     private func handleCapturedFrame(
         _ frame: CapturedFrame,
-        trigger: CaptureTrigger
+        trigger: CaptureTrigger,
+        ocrImage: () -> CapturedOCRImage? = { nil }
     ) async -> Bool {
         guard _isCapturing else { return false }
         var retained = false
@@ -1087,7 +1467,7 @@ public actor CaptureManager: CaptureProtocol {
 
             if shouldKeep {
                 guard let channel = frameChannel else { return false }
-                let enrichedFrame = await enrichFrameMetadata(frame, trigger: trigger)
+                let enrichedFrame = await enrichFrameMetadata(frame, trigger: trigger, ocrImage: ocrImage())
                 guard let persistedFrame = await persistCapturedFrame(enrichedFrame),
                       (_isCapturing || isDrainingCapture), frameChannel === channel,
                       await channel.send(persistedFrame),
@@ -1095,6 +1475,7 @@ public actor CaptureManager: CaptureProtocol {
                 retained = true
                 lastKeptFrame = frame
                 lastKeptMousePosition = currentMousePosition
+                triggerCounter.record(trigger.stored, kept: true)
 
                 stats = CaptureStatistics(
                     totalFramesCaptured: totalFrames,
@@ -1121,6 +1502,7 @@ public actor CaptureManager: CaptureProtocol {
                     category: .capture
                 )
             } else {
+                triggerCounter.record(trigger.stored, kept: false)
                 stats = CaptureStatistics(
                     totalFramesCaptured: totalFrames,
                     framesDeduped: stats.framesDeduped + 1,
@@ -1148,7 +1530,7 @@ public actor CaptureManager: CaptureProtocol {
             }
         } else {
             guard let channel = frameChannel else { return false }
-            let enrichedFrame = await enrichFrameMetadata(frame, trigger: trigger)
+            let enrichedFrame = await enrichFrameMetadata(frame, trigger: trigger, ocrImage: ocrImage())
             guard let persistedFrame = await persistCapturedFrame(enrichedFrame),
                   (_isCapturing || isDrainingCapture), frameChannel === channel,
                   await channel.send(persistedFrame),
@@ -1164,6 +1546,7 @@ public actor CaptureManager: CaptureProtocol {
             retained = true
             lastKeptFrame = frame
             lastKeptMousePosition = currentMousePosition
+            triggerCounter.record(trigger.stored, kept: true)
 
             if trigger == .mouseClick {
                 reportMouseClickOutcome(.captured)
@@ -1183,6 +1566,27 @@ public actor CaptureManager: CaptureProtocol {
             )
         }
         return retained
+    }
+
+    /// Bookkeeping for a capture discarded before pixel conversion because it is
+    /// identical to the last kept frame.
+    private func recordDeduplicatedCapture(trigger: CaptureTrigger, timestamp: Date) {
+        reportCaptureObserved(trigger: trigger, timestamp: timestamp)
+        let estimatedBytes = Int64(lastKeptFrame?.imageData.count ?? 0)
+        totalCapturedBytes += estimatedBytes
+        let totalFrames = stats.totalFramesCaptured + 1
+        stats = CaptureStatistics(
+            totalFramesCaptured: totalFrames,
+            framesDeduped: stats.framesDeduped + 1,
+            averageFrameSizeBytes: Int(totalCapturedBytes / Int64(max(totalFrames, 1))),
+            captureStartTime: stats.captureStartTime,
+            lastFrameTime: stats.lastFrameTime
+        )
+        triggerCounter.record(trigger.stored, kept: false)
+        if trigger == .mouseClick {
+            reportMouseClickOutcome(.deduped)
+        }
+        Log.recordRoutine(.captureDeduplicated)
     }
 
     private func reportMouseClickOutcome(_ outcome: MouseClickCaptureOutcome) {
@@ -1271,10 +1675,8 @@ public actor CaptureManager: CaptureProtocol {
         switch trigger {
         case .mouseClick:
             return "mouse_click"
-        case .windowChange:
-            return "window_change"
-        case .interval:
-            return "interval"
+        default:
+            return trigger.stored.rawValue
         }
     }
 
@@ -1310,7 +1712,8 @@ public actor CaptureManager: CaptureProtocol {
 
     private func enrichFrameMetadata(
         _ frame: CapturedFrame,
-        trigger: CaptureTrigger
+        trigger: CaptureTrigger,
+        ocrImage: CapturedOCRImage? = nil
     ) async -> CapturedFrame {
         let preferredDisplayID = frame.metadata.displayID == 0 ? nil : frame.metadata.displayID
         let shouldLookupBrowserURL: Bool = {
@@ -1332,7 +1735,7 @@ public actor CaptureManager: CaptureProtocol {
             : FrameMetadata(displayID: frame.metadata.displayID)
         let redactionReason = frame.metadata.redactionReason
         let preservedDisplayID = frame.metadata.displayID != 0 ? frame.metadata.displayID : frontmostMetadata.displayID
-        let captureTrigger = frame.metadata.captureTrigger ?? Self.storedCaptureTrigger(for: trigger)
+        let captureTrigger = frame.metadata.captureTrigger ?? trigger.stored
 
         let enrichedMetadata: FrameMetadata
         if redactionReason == nil {
@@ -1370,19 +1773,9 @@ public actor CaptureManager: CaptureProtocol {
             height: frame.height,
             bytesPerRow: frame.bytesPerRow,
             metadata: enrichedMetadata,
-            accessibilitySnapshot: frame.accessibilitySnapshot
+            accessibilitySnapshot: frame.accessibilitySnapshot,
+            ocrImage: ocrImage ?? frame.ocrImage
         )
-    }
-
-    private static func storedCaptureTrigger(for trigger: CaptureTrigger) -> FrameCaptureTrigger {
-        switch trigger {
-        case .mouseClick:
-            return .mouse
-        case .windowChange:
-            return .window
-        case .interval:
-            return .interval
-        }
     }
 
     private func syncCaptureDisplayIfNeeded() async {

@@ -168,21 +168,72 @@ public actor RetentionManager {
     }
 
     private func performCleanup() async -> RetentionCleanupResult {
-        guard let cutoffDate = getCutoffDate() else {
-            Log.debug("[RetentionManager] Retention set to Forever - no cleanup needed", category: .app)
+        let root = await storage.getStorageDirectory()
+        // A library on a drive that is not mounted is left alone: nothing may be written or deleted below a
+        // missing mount point.
+        guard AppPaths.isStorageVolumeAvailable(path: root.path) else {
+            Log.warning("[RetentionManager] Storage volume unavailable - skipping cleanup", category: .app)
             return RetentionCleanupResult(
                 deletedFrames: 0,
                 deletedVideoSegments: 0,
                 deletedAppSegments: 0,
                 reclaimedBytes: 0,
+                purgedPixelVideos: 0,
+                purgedPixelBytes: 0,
+                cutoffDate: getCutoffDate(),
+                success: false,
+                error: "storage volume unavailable"
+            )
+        }
+
+        lastCleanupTime = Date()
+        var result: RetentionCleanupResult
+        if let cutoffDate = getCutoffDate() {
+            result = await performAgeCleanup(cutoffDate: cutoffDate, root: root)
+        } else {
+            Log.debug("[RetentionManager] Retention set to Forever - no age-based cleanup", category: .app)
+            result = RetentionCleanupResult(
+                deletedFrames: 0,
+                deletedVideoSegments: 0,
+                deletedAppSegments: 0,
+                reclaimedBytes: 0,
+                purgedPixelVideos: 0,
+                purgedPixelBytes: 0,
                 cutoffDate: nil,
                 success: true,
                 error: nil
             )
         }
 
+        // Pixel retention (default 30 days): older pixels go, text stays.
+        if let expired = await expirePixels(root: root, days: getPixelRetentionDays(), textCutoff: getCutoffDate()) {
+            result = result.addingPixelPurge(videos: expired.videos, bytes: expired.bytes, stills: expired.stills)
+        }
+
+        // The storage cap runs whatever the retention periods: it only removes pixels, never text.
+        if let outcome = await enforceStorageCap(root: root) {
+            result = result.addingPixelPurge(videos: outcome.purgedVideos, bytes: outcome.reclaimedBytes, stills: outcome.purgedStills)
+        }
+
+        // Still files no frame points at (text retention deleted their frames, or a crash interrupted a write).
+        await sweepOrphanStills(root: root)
+
+        // Return pages freed by deleted rows. A database still without incremental auto-vacuum is rebuilt once
+        // (a full VACUUM, as before) only after a bulk delete.
+        if result.deletedFrames > 0 || result.purgedPixelVideos > 0 || result.purgedPixelStills > 0 {
+            let isBulk = result.deletedFrames > 1000 || result.deletedVideoSegments > 10
+            do {
+                try await database.reclaimFreePages(convertWithVacuum: isBulk)
+            } catch {
+                Log.warning("[RetentionManager] Could not reclaim free database pages: \(error.localizedDescription)", category: .app)
+            }
+        }
+        return result
+    }
+
+    /// Deletes frames, sessions and videos older than the retention period.
+    private func performAgeCleanup(cutoffDate: Date, root: URL) async -> RetentionCleanupResult {
         Log.info("[RetentionManager] Starting cleanup for data older than \(cutoffDate)", category: .app)
-        lastCleanupTime = Date()
 
         // Get exclusions
         let excludedApps = getExcludedApps()
@@ -211,13 +262,18 @@ public actor RetentionManager {
             let deletedSegmentCount = try await deleteAppSegmentsOlderThan(cutoffDate, excludingApps: excludedApps, excludingTagIds: excludedTagIds, excludeHidden: excludeHidden)
             Log.info("[RetentionManager] Deleted \(deletedSegmentCount) app segments", category: .app)
 
-            // Step 4: Delete orphaned video segments and their files
-            let root = await storage.getStorageDirectory()
+            // Step 4: Delete orphaned video segments and their files. Candidates are segment file names, which
+            // are not `video.id` values: the rows stored under each file name are looked up by path.
             let journal = RetentionDeletionJournal(url: root.appendingPathComponent("retention-pending-video-deletions.json"))
             let outcome = try await journal.process(
                 candidates: videoSegmentsToDelete.map(\.value),
-                deleteDatabase: { [database] id in
-                    try await database.deleteUnreferencedVideoSegment(id: VideoSegmentID(value: id))
+                deleteDatabase: { [database] fileID in
+                    for videoID in try await database.videoIDs(forSegmentFileName: String(fileID)) {
+                        guard try await database.deleteUnreferencedVideoSegment(id: VideoSegmentID(value: videoID)) else {
+                            return false
+                        }
+                    }
+                    return true
                 },
                 deleteFile: { [storage] id in
                     let videoID = VideoSegmentID(value: id)
@@ -239,12 +295,6 @@ public actor RetentionManager {
                 Log.info("[RetentionManager] Cleaned up \(deletedNodesCount) orphaned OCR nodes", category: .app)
             }
 
-            // Step 6: Vacuum database to reclaim space (do this less frequently)
-            if deletedFrameCount > 1000 || deletedVideoCount > 10 {
-                try await database.vacuum()
-                Log.info("[RetentionManager] Database vacuumed", category: .app)
-            }
-
             Log.info("[RetentionManager] Cleanup complete. Frames: \(deletedFrameCount), Videos: \(deletedVideoCount), Segments: \(deletedSegmentCount), Reclaimed: \(formatBytes(reclaimedBytes))", category: .app)
 
             return RetentionCleanupResult(
@@ -252,6 +302,8 @@ public actor RetentionManager {
                 deletedVideoSegments: deletedVideoCount,
                 deletedAppSegments: deletedSegmentCount,
                 reclaimedBytes: reclaimedBytes,
+                purgedPixelVideos: 0,
+                purgedPixelBytes: 0,
                 cutoffDate: cutoffDate,
                 success: true,
                 error: nil
@@ -264,11 +316,246 @@ public actor RetentionManager {
                 deletedVideoSegments: 0,
                 deletedAppSegments: 0,
                 reclaimedBytes: 0,
+                purgedPixelVideos: 0,
+                purgedPixelBytes: 0,
                 cutoffDate: cutoffDate,
                 success: false,
                 error: error.localizedDescription
             )
         }
+    }
+
+    // MARK: - Pixel Retention
+
+    /// Days pixels are kept (`pixelRetentionDays`, default 30), or nil to keep them as long as text.
+    public nonisolated func getPixelRetentionDays() -> Int? {
+        let defaults = UserDefaults(suiteName: AppPaths.settingsSuiteName) ?? .standard
+        return StorageMode.resolvedPixelRetentionDays(
+            stored: defaults.object(forKey: StorageMode.pixelRetentionPreferenceKey) as? Int
+        )
+    }
+
+    /// Database access for still frames, shared by pixel retention and the storage cap.
+    private var stillOperations: StorageCapEnforcer.StillOperations {
+        StorageCapEnforcer.StillOperations(
+            candidates: { [database] cutoff, cursor, limit in
+                try await database.stillPixelCandidates(capturedBefore: cutoff, after: cursor, limit: limit)
+            },
+            release: { [database] paths in
+                try await database.releaseStillPixels(stillPaths: paths)
+            },
+            isReferenced: { [database] path in
+                try await database.isStillPathReferenced(path)
+            }
+        )
+    }
+
+    private func clearVideoFrameCache(relativePath: String) async {
+        let name = ((relativePath as NSString).lastPathComponent as NSString).deletingPathExtension
+        if let segmentID = Int64(name) {
+            await storage.clearFrameCache(for: VideoSegmentID(value: segmentID))
+        }
+    }
+
+    /// Removes pixels captured before the pixel retention cutoff, video segments and still files alike, through
+    /// the pixel purge journal. Frames keep their OCR, accessibility and search text. Only final frames lose
+    /// pixels: one still waiting for OCR or a redaction keeps them until a later run. Nil when pixels are kept
+    /// as long as text, or when expiry failed.
+    func expirePixels(
+        root: URL,
+        days: Int?,
+        textCutoff: Date?,
+        now: Date = Date()
+    ) async -> (videos: Int, stills: Int, bytes: Int64)? {
+        guard let days else { return nil }
+        var cutoff = now.addingTimeInterval(-TimeInterval(days) * 86_400)
+        // Text retention already deleted whole frames before its cutoff; pixels never outlive text.
+        if let textCutoff, textCutoff > cutoff { cutoff = textCutoff }
+
+        let enforcer = StorageCapEnforcer(storageRoot: root)
+        let stills = stillOperations
+        var expiredVideos = 0
+        var expiredStills = 0
+        var reclaimedBytes: Int64 = 0
+        do {
+            // Stills, oldest first, a batch at a time.
+            var cursor: (createdAt: Date, frameID: Int64)?
+            while true {
+                let batch = try await database.stillPixelCandidates(capturedBefore: cutoff, after: cursor, limit: 500)
+                guard let last = batch.last else { break }
+                cursor = (last.createdAt, last.frameID)
+                let purged = try await enforcer.purgePixels(
+                    videoPaths: [],
+                    stillPaths: batch.map(\.stillPath),
+                    purgeDatabase: { [database] path in try await database.purgeVideoPixels(relativePath: path) },
+                    stills: stills,
+                    didDeleteFile: { [weak self] path in await self?.clearVideoFrameCache(relativePath: path) }
+                )
+                expiredVideos += purged.videos
+                expiredStills += purged.stills
+                reclaimedBytes += purged.bytes
+                if batch.count < 500 { break }
+            }
+
+            // Videos whose every frame is older than the cutoff.
+            var afterVideoID: Int64 = .min
+            while true {
+                let batch = try await database.expiredVideoCandidates(capturedBefore: cutoff, afterVideoID: afterVideoID, limit: 200)
+                guard let last = batch.last else { break }
+                afterVideoID = last.videoID
+                let purged = try await enforcer.purgePixels(
+                    videoPaths: batch.map(\.relativePath),
+                    stillPaths: [],
+                    purgeDatabase: { [database] path in try await database.purgeVideoPixels(relativePath: path) },
+                    stills: stills,
+                    didDeleteFile: { [weak self] path in await self?.clearVideoFrameCache(relativePath: path) }
+                )
+                expiredVideos += purged.videos
+                expiredStills += purged.stills
+                reclaimedBytes += purged.bytes
+                if batch.count < 200 { break }
+            }
+        } catch {
+            Log.error("[RetentionManager] Pixel retention failed: \(error)", category: .app)
+            return nil
+        }
+
+        if expiredVideos + expiredStills > 0 {
+            Log.info("[RetentionManager] Pixel retention (\(days) days): expired \(expiredStills) stills and \(expiredVideos) videos, reclaimed \(formatBytes(reclaimedBytes))", category: .app)
+            let payload: [String: Any] = [
+                "retentionDays": days,
+                "expiredStills": expiredStills,
+                "expiredVideos": expiredVideos,
+                "reclaimedBytes": reclaimedBytes
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
+               let metadata = String(data: data, encoding: .utf8) {
+                try? await database.recordMetricEvent(metricType: .pixelRetentionExpired, metadata: metadata)
+            }
+        }
+        return (expiredVideos, expiredStills, reclaimedBytes)
+    }
+
+    /// Grace period before an unreferenced still file is treated as an orphan: capture writes the file before it
+    /// records the path, and recovery adopts files a crash left unrecorded.
+    static let orphanStillGracePeriod: TimeInterval = 24 * 60 * 60
+
+    /// Deletes still files no frame points at, older than the grace period. Files of frames still waiting for
+    /// their path to be recorded are adopted by capture recovery instead and are left alone here.
+    @discardableResult
+    func sweepOrphanStills(root: URL, now: Date = Date()) async -> (files: Int, bytes: Int64) {
+        let stillsURL = root.appendingPathComponent(StillFrameCodec.directoryName, isDirectory: true)
+        guard let enumerator = FileManager.default.enumerator(
+            at: stillsURL,
+            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return (0, 0) }
+
+        var awaitingPath = Set<Int64>()
+        do {
+            awaitingPath = Set(try await database.unwrittenStillFrames(limit: 100_000).map(\.frameID))
+        } catch {
+            return (0, 0)
+        }
+
+        let newestOrphan = now.addingTimeInterval(-Self.orphanStillGracePeriod)
+        var batch: [String] = []
+        var removedFiles = 0
+        var removedBytes: Int64 = 0
+
+        func flush() async {
+            guard !batch.isEmpty else { return }
+            defer { batch.removeAll() }
+            guard let referenced = try? await database.referencedStillPaths(among: batch) else { return }
+            for relativePath in batch where !referenced.contains(relativePath) {
+                guard let url = try? StillFrameCodec.fileURL(relativePath: relativePath, storageRoot: root),
+                      let freed = try? StillFrameCodec.removeFile(at: url) else { continue }
+                removedFiles += 1
+                removedBytes += freed
+            }
+        }
+
+        // `nextObject()`, not for-in: the enumerator's iterator is unavailable in async code.
+        while let url = enumerator.nextObject() as? URL {
+            guard StillFrameCodec.isStillPath(url.path),
+                  let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
+                  values.isRegularFile == true,
+                  let modified = values.contentModificationDate, modified < newestOrphan else { continue }
+            if let frameID = Int64(url.deletingPathExtension().lastPathComponent), awaitingPath.contains(frameID) {
+                continue
+            }
+            let relativePath = "\(StillFrameCodec.directoryName)/\(url.deletingLastPathComponent().lastPathComponent)/\(url.lastPathComponent)"
+            batch.append(relativePath)
+            if batch.count >= 400 { await flush() }
+        }
+        await flush()
+        if removedFiles > 0 {
+            Log.info("[RetentionManager] Removed \(removedFiles) orphaned still files (\(formatBytes(removedBytes)))", category: .app)
+        }
+        return (removedFiles, removedBytes)
+    }
+
+    // MARK: - Storage Cap
+
+    /// The storage cap in bytes (`maxStorageGB`, default 10 GB), or nil when it is turned off with 0.
+    public nonisolated func getStorageCapBytes() -> Int64? {
+        StorageCapEnforcer.capBytes(defaults: UserDefaults(suiteName: AppPaths.settingsSuiteName) ?? .standard)
+    }
+
+    /// Purges the oldest recordings' pixels while the library is over its cap. Nil when the cap is off or failed.
+    private func enforceStorageCap(root: URL) async -> StorageCapEnforcer.Outcome? {
+        guard let capBytes = getStorageCapBytes() else { return nil }
+        let enforcer = StorageCapEnforcer(storageRoot: root)
+        do {
+            let outcome = try await enforcer.enforce(
+                capBytes: capBytes,
+                candidates: { [database] afterVideoID, limit in
+                    try await database.pixelPurgeCandidates(afterVideoID: afterVideoID, limit: limit)
+                },
+                purgeDatabase: { [database] relativePath in
+                    try await database.purgeVideoPixels(relativePath: relativePath)
+                },
+                didDeleteFile: { [weak self] relativePath in
+                    await self?.clearVideoFrameCache(relativePath: relativePath)
+                },
+                stills: stillOperations
+            )
+            if outcome.kind != .withinCap {
+                Log.info("[RetentionManager] Storage cap \(formatBytes(capBytes)) exceeded (\(formatBytes(outcome.usedBytes))): purged pixels of \(outcome.purgedVideos) videos and \(outcome.purgedStills) stills, reclaimed \(formatBytes(outcome.reclaimedBytes))", category: .app)
+                if outcome.kind == .insufficient {
+                    Log.warning("[RetentionManager] Still over the storage cap after purging every eligible video and still", category: .app)
+                }
+                await recordStorageCapMetric(outcome: outcome.kind.rawValue, capBytes: capBytes, usedBytes: outcome.usedBytes,
+                                             purgedVideos: outcome.purgedVideos, reclaimedBytes: outcome.reclaimedBytes,
+                                             purgedStills: outcome.purgedStills)
+            }
+            return outcome
+        } catch {
+            Log.error("[RetentionManager] Storage cap enforcement failed: \(error)", category: .app)
+            await recordStorageCapMetric(outcome: "failed", capBytes: capBytes, usedBytes: nil, purgedVideos: 0, reclaimedBytes: 0)
+            return nil
+        }
+    }
+
+    private func recordStorageCapMetric(
+        outcome: String,
+        capBytes: Int64,
+        usedBytes: Int64?,
+        purgedVideos: Int,
+        reclaimedBytes: Int64,
+        purgedStills: Int = 0
+    ) async {
+        var payload: [String: Any] = [
+            "outcome": outcome,
+            "capGB": Double(capBytes) / 1_000_000_000,
+            "purgedVideos": purgedVideos,
+            "purgedStills": purgedStills,
+            "reclaimedBytes": reclaimedBytes
+        ]
+        if let usedBytes { payload["usedBytes"] = usedBytes }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
+              let metadata = String(data: data, encoding: .utf8) else { return }
+        try? await database.recordMetricEvent(metricType: .storageCapEnforcement, metadata: metadata)
     }
 
     // MARK: - Private Helpers
@@ -552,9 +839,29 @@ public struct RetentionCleanupResult: Sendable {
     public let deletedVideoSegments: Int
     public let deletedAppSegments: Int
     public let reclaimedBytes: Int64
+    /// Videos whose pixels pixel retention or the storage cap purged (their frames' text stays)
+    public let purgedPixelVideos: Int
+    public let purgedPixelBytes: Int64
     public let cutoffDate: Date?
     public let success: Bool
     public let error: String?
+    /// Still files whose pixels pixel retention or the storage cap purged (their frames' text stays)
+    public var purgedPixelStills: Int = 0
+
+    func addingPixelPurge(videos: Int, bytes: Int64, stills: Int = 0) -> RetentionCleanupResult {
+        RetentionCleanupResult(
+            deletedFrames: deletedFrames,
+            deletedVideoSegments: deletedVideoSegments,
+            deletedAppSegments: deletedAppSegments,
+            reclaimedBytes: reclaimedBytes,
+            purgedPixelVideos: purgedPixelVideos + videos,
+            purgedPixelBytes: purgedPixelBytes + bytes,
+            cutoffDate: cutoffDate,
+            success: success,
+            error: error,
+            purgedPixelStills: purgedPixelStills + stills
+        )
+    }
 }
 
 /// Retention manager errors

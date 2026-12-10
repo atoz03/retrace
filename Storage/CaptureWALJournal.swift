@@ -43,6 +43,6 @@ public actor CaptureWALJournal {
         return CapturedFrame(timestamp: frame.timestamp, imageData: frame.imageData,
             width: frame.width, height: frame.height, bytesPerRow: frame.bytesPerRow,
             metadata: frame.metadata, accessibilitySnapshot: frame.accessibilitySnapshot,
-            journalReceipt: receipt)
+            journalReceipt: receipt, ocrImage: frame.ocrImage)
     }
 }

@@ -471,9 +471,11 @@ public actor DatabaseManager: DatabaseProtocol {
         try await migrationRunner.runMigrations()
         try AccessibilitySnapshotQueries.ensureSchema(db: db!)
         try FrameOCRRegionQueries.ensureSchema(db: db!)
+        try CJKSearchIndexQueries.ensureSchema(db: db!)
         Log.debug("[DatabaseManager] Migrations complete", category: .database)
 
         try FrameQueries.ensureInPageURLSchema(db: db!)
+        try FrameQueries.ensureTextSourceColumn(db: db!)
         Log.debug("[DatabaseManager] In-page URL schema verified", category: .database)
 
         // Offset AUTOINCREMENT to avoid collision with Rewind's frozen data
@@ -1049,6 +1051,241 @@ public actor DatabaseManager: DatabaseProtocol {
     public func getTotalStorageBytes() async throws -> Int64 {
         try withTracedDatabaseOperation("get_total_storage_bytes") { db in
             try SegmentQueries.getTotalStorageBytes(db: db)
+        }
+    }
+
+    // MARK: - Storage Cap (Pixel Purge)
+
+    /// Finalized videos after `afterVideoID`, oldest first, whose frames have all finished OCR and any rewrite,
+    /// so their pixels can be purged without losing text.
+    public func pixelPurgeCandidates(afterVideoID: Int64, limit: Int) async throws -> [VideoPixelPurgeCandidate] {
+        try withTracedDatabaseOperation("pixel_purge_candidates") { db in
+            try StorageCapQueries.purgeCandidates(db: db, afterVideoID: afterVideoID, limit: limit)
+        }
+    }
+
+    /// Removes the pixels' database record for the video at `relativePath` while keeping its frames' text.
+    /// False when the video is no longer eligible (its file must stay); true when it was purged or is already gone.
+    public func purgeVideoPixels(relativePath: String) async throws -> Bool {
+        try withTracedDatabaseOperation("purge_video_pixels") { db in
+            try StorageCapQueries.purge(db: db, relativePath: relativePath)
+        }
+    }
+
+    /// `video.id`s of the rows stored under a segment file name. Segment file names are timestamp IDs, not `video.id`s.
+    public func videoIDs(forSegmentFileName name: String) async throws -> [Int64] {
+        guard !name.isEmpty, !name.contains("%"), !name.contains("_") else { return [] }
+        return try withTracedDatabaseOperation("video_ids_for_segment_file") { db in
+            try StorageCapQueries.videoIDs(db: db, segmentFileName: name)
+        }
+    }
+
+    /// Whether the frame is still linked to a video, i.e. its pixels exist. False for a missing frame.
+    public func frameHasVideo(frameID: Int64) async throws -> Bool {
+        try withTracedDatabaseOperation("frame_has_video") { db in
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            let sql = "SELECT videoId IS NOT NULL FROM frame WHERE id = ?;"
+            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+                throw DatabaseError.queryFailed(query: sql, underlying: String(cString: sqlite3_errmsg(db)))
+            }
+            sqlite3_bind_int64(statement, 1, frameID)
+            guard try SQLiteReadStep.next(statement) == SQLITE_ROW else { return false }
+            return sqlite3_column_int(statement, 0) != 0
+        }
+    }
+
+    /// Whether the frame's pixels exist: linked to a video, or a still with its file recorded.
+    public func frameHasPixels(frameID: Int64) async throws -> Bool {
+        try withTracedDatabaseOperation("frame_has_pixels") { db in
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            let sql = """
+                SELECT (mediaKind = 'video' AND videoId IS NOT NULL) OR (mediaKind = 'still' AND stillPath IS NOT NULL)
+                FROM frame WHERE id = ?;
+                """
+            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+                throw DatabaseError.queryFailed(query: sql, underlying: String(cString: sqlite3_errmsg(db)))
+            }
+            sqlite3_bind_int64(statement, 1, frameID)
+            guard try SQLiteReadStep.next(statement) == SQLITE_ROW else { return false }
+            return sqlite3_column_int(statement, 0) != 0
+        }
+    }
+
+    // MARK: - Still Frames (frame.mediaKind = 'still')
+
+    /// Records a frame's durably written still and makes the frame readable for OCR. False when the frame is
+    /// gone or not a still frame.
+    @discardableResult
+    public func setStillLocation(frameID: Int64, stillPath: String, encodedAt: Date = Date()) async throws -> Bool {
+        try withTracedDatabaseOperation("set_still_location") { db in
+            try StillFrameQueries.setStillLocation(db: db, frameID: frameID, stillPath: stillPath, encodedAt: encodedAt)
+        }
+    }
+
+    /// Makes a just-inserted text-only frame (`mediaKind = 'none'`) readable for OCR.
+    public func markTextOnlyFrameReadable(frameID: Int64, at date: Date = Date()) async throws {
+        try withTracedDatabaseOperation("mark_text_only_frame_readable") { db in
+            try StillFrameQueries.markTextOnlyFrameReadable(db: db, frameID: frameID, at: date)
+        }
+    }
+
+    /// The still frame has no pixels any more (its file could not be written or is gone). Its text stays.
+    public func markStillPixelsUnavailable(frameID: Int64) async throws {
+        try withTracedDatabaseOperation("mark_still_pixels_unavailable") { db in
+            try StillFrameQueries.markPixelsUnavailable(db: db, frameID: frameID)
+        }
+    }
+
+    /// Still frames whose file was never recorded (interrupted between the row insert and the file write).
+    public func unwrittenStillFrames(limit: Int = 500) async throws -> [(frameID: Int64, createdAt: Date, processingStatus: Int)] {
+        try withTracedDatabaseOperation("unwritten_still_frames") { db in
+            try StillFrameQueries.unwrittenStillFrames(db: db, limit: limit)
+        }
+    }
+
+    /// Whether a frame's OCR and any redaction rewrite are done (completed without a pending rewrite, failed,
+    /// or rewrite completed). Only then are a still's pixels final.
+    public func isFrameProcessingFinal(frameID: Int64) async throws -> Bool {
+        try withTracedDatabaseOperation("is_frame_processing_final") { db in
+            try StillFrameQueries.isFrameFinal(db: db, frameID: frameID)
+        }
+    }
+
+    /// Text-only frames (no pixels) interrupted before they became readable.
+    public func textOnlyFramesLeftUnreadable(limit: Int = 500) async throws -> [Int64] {
+        try withTracedDatabaseOperation("text_only_frames_left_unreadable") { db in
+            try StillFrameQueries.textOnlyFramesLeftUnreadable(db: db, limit: limit)
+        }
+    }
+
+    /// Still files of the given frames.
+    public func stillPaths(forFrameIDs frameIDs: [Int64]) async throws -> [String] {
+        guard !frameIDs.isEmpty else { return [] }
+        return try withTracedDatabaseOperation("still_paths_for_frames") { db in
+            try StillFrameQueries.stillPaths(db: db, frameIDs: frameIDs)
+        }
+    }
+
+    /// Still files of frames captured after `date`.
+    public func stillPaths(capturedAfter date: Date) async throws -> [String] {
+        try withTracedDatabaseOperation("still_paths_captured_after") { db in
+            try StillFrameQueries.stillPaths(db: db, capturedAfter: date)
+        }
+    }
+
+    public func isStillPathReferenced(_ stillPath: String) async throws -> Bool {
+        try withTracedDatabaseOperation("is_still_path_referenced") { db in
+            try StillFrameQueries.isStillPathReferenced(db: db, stillPath: stillPath)
+        }
+    }
+
+    /// Which of `stillPaths` some frame still points at.
+    public func referencedStillPaths(among stillPaths: [String]) async throws -> Set<String> {
+        try withTracedDatabaseOperation("referenced_still_paths") { db in
+            try StillFrameQueries.referencedStillPaths(db: db, among: stillPaths)
+        }
+    }
+
+    public func videoExists(relativePath: String) async throws -> Bool {
+        try withTracedDatabaseOperation("video_exists_at_path") { db in
+            try StillFrameQueries.videoExists(db: db, relativePath: relativePath)
+        }
+    }
+
+    /// Final still frames captured before `cutoff`, oldest first: what idle compaction may move into video.
+    public func stillCompactionCandidates(capturedBefore cutoff: Date, limit: Int) async throws -> [StillFrameRecord] {
+        try withTracedDatabaseOperation("still_compaction_candidates") { db in
+            try StillFrameQueries.compactionCandidates(db: db, capturedBefore: cutoff, limit: limit)
+        }
+    }
+
+    /// Inserts a compacted video and moves its frames into it in one transaction; nil (nothing changed) when any
+    /// frame is no longer the final still that was encoded.
+    public func commitStillCompaction(_ video: CompactedVideoRecord) async throws -> Int64? {
+        try withTracedDatabaseOperation("commit_still_compaction") { db in
+            try StillFrameQueries.commitCompaction(db: db, video: video)
+        }
+    }
+
+    /// Final still frames captured before `cutoff`, oldest first, after the last one seen.
+    public func stillPixelCandidates(
+        capturedBefore cutoff: Date,
+        after cursor: (createdAt: Date, frameID: Int64)?,
+        limit: Int
+    ) async throws -> [StillFrameRecord] {
+        try withTracedDatabaseOperation("still_pixel_candidates") { db in
+            try StillFrameQueries.stillPixelCandidates(db: db, capturedBefore: cutoff, after: cursor, limit: limit)
+        }
+    }
+
+    /// Drops final frames' references to these still files (their text stays); returns the paths no frame
+    /// points at any more, whose files may be deleted.
+    public func releaseStillPixels(stillPaths: [String]) async throws -> Set<String> {
+        try withTracedDatabaseOperation("release_still_pixels") { db in
+            try StillFrameQueries.releaseStillPixels(db: db, stillPaths: stillPaths)
+        }
+    }
+
+    /// A frame's protected OCR regions as redaction targets (scrambled or permanent, per node).
+    public func getNodeRedactionTargets(frameID: Int64) async throws -> [SegmentRedactionTarget] {
+        try withTracedDatabaseOperation("node_redaction_targets") { db in
+            let sql = """
+                SELECT n.id, n.leftX, n.topY, n.width, n.height, n.encryptedText
+                FROM node n
+                WHERE n.frameId = ? AND n.encryptedText IS NOT NULL
+                ORDER BY n.nodeOrder ASC;
+                """
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+                throw DatabaseError.queryFailed(query: sql, underlying: String(cString: sqlite3_errmsg(db)))
+            }
+            sqlite3_bind_int64(statement, 1, frameID)
+            var targets: [SegmentRedactionTarget] = []
+            while try SQLiteReadStep.next(statement) == SQLITE_ROW {
+                targets.append(SegmentRedactionTarget(
+                    frameID: frameID,
+                    nodeID: Int(sqlite3_column_int64(statement, 0)),
+                    normalizedRect: CGRect(
+                        x: sqlite3_column_double(statement, 1),
+                        y: sqlite3_column_double(statement, 2),
+                        width: sqlite3_column_double(statement, 3),
+                        height: sqlite3_column_double(statement, 4)
+                    ),
+                    mode: PhraseRedactionMode(storedText: sqlite3_column_text(statement, 5).map { String(cString: $0) })
+                ))
+            }
+            return targets
+        }
+    }
+
+    /// Marks a still or text-only frame's redaction as applied (status 7), as a finished video rewrite does.
+    public func completeStillRedactionRewrite(frameID: Int64) async throws {
+        try withTracedDatabaseOperation("complete_still_redaction_rewrite") { db in
+            let sql = """
+                UPDATE frame
+                SET processingStatus = 7, rewrittenAt = ?, rewritePurpose = 'redaction'
+                WHERE id = ? AND mediaKind IN ('still', 'none');
+                """
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+                throw DatabaseError.queryFailed(query: sql, underlying: String(cString: sqlite3_errmsg(db)))
+            }
+            sqlite3_bind_int64(statement, 1, Int64(Date().timeIntervalSince1970 * 1000))
+            sqlite3_bind_int64(statement, 2, frameID)
+            guard sqlite3_step(statement) == SQLITE_DONE else {
+                throw DatabaseError.queryFailed(query: sql, underlying: String(cString: sqlite3_errmsg(db)))
+            }
+        }
+    }
+
+    /// Finalized videos whose frames were all captured before `cutoff` and are all final.
+    public func expiredVideoCandidates(capturedBefore cutoff: Date, afterVideoID: Int64, limit: Int) async throws -> [VideoPixelPurgeCandidate] {
+        try withTracedDatabaseOperation("expired_video_candidates") { db in
+            try StillFrameQueries.expiredVideoCandidates(db: db, capturedBefore: cutoff, afterVideoID: afterVideoID, limit: limit)
         }
     }
 
@@ -2543,6 +2780,14 @@ public actor DatabaseManager: DatabaseProtocol {
         try NodeQueries.deleteByFrameID(db: db, frameID: frameID)
     }
 
+    /// Records where a frame's indexed text came from (`TextSource` raw value: ocr, accessibility or merged).
+    public func setFrameTextSource(frameID: Int64, textSource: String) async throws {
+        guard let db = db else {
+            throw DatabaseError.connectionFailed(underlying: "Database not initialized")
+        }
+        try FrameQueries.setTextSource(db: db, frameID: frameID, textSource: textSource)
+    }
+
     // MARK: - FTS Content Operations (Rewind-compatible)
 
     public func indexFrameText(
@@ -3664,6 +3909,41 @@ public actor DatabaseManager: DatabaseProtocol {
         }
 
         Log.info("[DatabaseManager] Database vacuumed successfully", category: .database)
+    }
+
+    /// Gives pages freed by deletes back to the file system and returns how many were free beforehand.
+    /// A database in incremental auto-vacuum mode does this in place with `PRAGMA incremental_vacuum`. An older
+    /// database (auto-vacuum off) is switched to incremental mode by one full VACUUM, but only when
+    /// `convertWithVacuum` is true, since that rewrites the whole file; otherwise it is left as it is.
+    @discardableResult
+    public func reclaimFreePages(convertWithVacuum: Bool) async throws -> Int {
+        try withTracedDatabaseOperation("reclaim_free_pages", warningMs: 5_000) { db in
+            func integerPragma(_ name: String) throws -> Int {
+                var statement: OpaquePointer?
+                defer { sqlite3_finalize(statement) }
+                let sql = "PRAGMA \(name);"
+                guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+                    throw DatabaseError.queryFailed(query: sql, underlying: String(cString: sqlite3_errmsg(db)))
+                }
+                guard try SQLiteReadStep.next(statement) == SQLITE_ROW else { return 0 }
+                return Int(sqlite3_column_int64(statement, 0))
+            }
+
+            let freePages = try integerPragma("freelist_count")
+            switch try integerPragma("auto_vacuum") {
+            case 2: // incremental
+                guard freePages > 0 else { return 0 }
+                try executeImmediateSQL("PRAGMA incremental_vacuum;", db: db)
+                Log.info("[DatabaseManager] Returned \(freePages) free pages with incremental vacuum", category: .database)
+            case 0 where convertWithVacuum: // none: one full VACUUM switches the file to incremental mode
+                try executeImmediateSQL("PRAGMA auto_vacuum=INCREMENTAL;", db: db)
+                try executeImmediateSQL("VACUUM;", db: db)
+                Log.info("[DatabaseManager] Vacuumed and switched to incremental auto-vacuum (\(freePages) free pages)", category: .database)
+            default:
+                return 0
+            }
+            return freePages
+        }
     }
 
     /// Update query planner statistics for better performance

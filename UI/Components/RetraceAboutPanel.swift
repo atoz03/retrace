@@ -5,9 +5,9 @@ enum RetraceAboutPanel {
     struct Content {
         static let defaultWindowSize = NSSize(width: 480, height: 560)
         static let defaultDescriptionText =
-            "Retrace is an open source, local-first screen memory for macOS. It continuously captures what you see, extracts text with on-device OCR, and makes your screen history searchable without sending it to the cloud."
-        static let repositoryURL = URL(string: "https://github.com/haseab/retrace")!
-        static let creatorURL = URL(string: "https://retrace.to/l/haseab-twitter")!
+            "Retrace is an open source, local-first screen memory for macOS. It captures what you see on events, extracts text locally, and makes your screen history searchable without sending it to the cloud."
+        static let repositoryURL = URL(string: "https://github.com/atoz03/retrace")!
+        static let creatorURL = URL(string: "https://github.com/atoz03/retrace")!
 
         let appName: String
         let versionText: String
@@ -123,14 +123,9 @@ private struct RetraceAboutPanelView: View {
 
                     HStack(spacing: 12) {
                         aboutLink(
-                            title: "Open Source Repo",
+                            title: L10n("Open Source Repo"),
                             systemImage: "arrow.up.right.square",
                             url: content.repositoryURL
-                        )
-                        aboutLink(
-                            title: "@haseab on X",
-                            systemImage: "person.crop.circle",
-                            url: content.creatorURL
                         )
                     }
                     .frame(maxWidth: 390)

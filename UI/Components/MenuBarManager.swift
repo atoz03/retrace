@@ -1096,17 +1096,17 @@ public class MenuBarManager: ObservableObject {
         var items: [NSMenuItem] = [recordingToggleItem]
 
         if isRecording {
-            let pauseFor5Item = NSMenuItem(title: "Pause for 5 Minutes", action: #selector(pauseFor5Minutes), keyEquivalent: "")
+            let pauseFor5Item = NSMenuItem(title: L10n("Pause for 5 Minutes"), action: #selector(pauseFor5Minutes), keyEquivalent: "")
             pauseFor5Item.image = NSImage(systemSymbolName: "timer", accessibilityDescription: nil)
             pauseFor5Item.target = self
             items.append(pauseFor5Item)
 
-            let pauseFor30Item = NSMenuItem(title: "Pause for 30 Minutes", action: #selector(pauseFor30Minutes), keyEquivalent: "")
+            let pauseFor30Item = NSMenuItem(title: L10n("Pause for 30 Minutes"), action: #selector(pauseFor30Minutes), keyEquivalent: "")
             pauseFor30Item.image = NSImage(systemSymbolName: "timer", accessibilityDescription: nil)
             pauseFor30Item.target = self
             items.append(pauseFor30Item)
 
-            let pauseFor60Item = NSMenuItem(title: "Pause for 60 Minutes", action: #selector(pauseFor60Minutes), keyEquivalent: "")
+            let pauseFor60Item = NSMenuItem(title: L10n("Pause for 60 Minutes"), action: #selector(pauseFor60Minutes), keyEquivalent: "")
             pauseFor60Item.image = NSImage(systemSymbolName: "timer", accessibilityDescription: nil)
             pauseFor60Item.target = self
             items.append(pauseFor60Item)
@@ -1214,7 +1214,7 @@ public class MenuBarManager: ObservableObject {
 
         // Open Timeline
         let timelineItem = NSMenuItem(
-            title: primaryActions.timeline.title,
+            title: L10n(primaryActions.timeline.title),
             action: #selector(openTimeline),
             keyEquivalent: timelineShortcut.menuKeyEquivalent
         )
@@ -1224,7 +1224,7 @@ public class MenuBarManager: ObservableObject {
 
         // Search Screen History
         let searchItem = NSMenuItem(
-            title: primaryActions.search.title,
+            title: L10n(primaryActions.search.title),
             action: #selector(openSearch),
             keyEquivalent: ""
         )
@@ -1233,7 +1233,7 @@ public class MenuBarManager: ObservableObject {
 
         // Open Dashboard
         let dashboardItem = NSMenuItem(
-            title: primaryActions.dashboard.title,
+            title: L10n(primaryActions.dashboard.title),
             action: visibleDashboardContent == .dashboard ? #selector(hideDashboardFromMenu) : #selector(openDashboard),
             keyEquivalent: dashboardShortcut.menuKeyEquivalent
         )
@@ -1243,7 +1243,7 @@ public class MenuBarManager: ObservableObject {
 
         // System Monitor
         let monitorItem = NSMenuItem(
-            title: primaryActions.monitor.title,
+            title: L10n(primaryActions.monitor.title),
             action: visibleDashboardContent == .monitor ? #selector(hideSystemMonitorFromMenu) : #selector(openSystemMonitor),
             keyEquivalent: systemMonitorShortcut.key.isEmpty ? "" : systemMonitorShortcut.menuKeyEquivalent
         )
@@ -1273,7 +1273,7 @@ public class MenuBarManager: ObservableObject {
 
         // Settings
         let settingsItem = NSMenuItem(
-            title: "Settings...",
+            title: L10n("Settings..."),
             action: #selector(openSettings),
             keyEquivalent: ","
         )
@@ -1283,7 +1283,7 @@ public class MenuBarManager: ObservableObject {
 
         // Check for updates
         let checkForUpdatesItem = NSMenuItem(
-            title: UpdaterManager.shared.isCheckingForUpdates ? "Checking..." : "Check for Updates...",
+            title: L10n(UpdaterManager.shared.isCheckingForUpdates ? "Checking..." : "Check for Updates..."),
             action: #selector(checkForUpdatesFromMenu),
             keyEquivalent: ""
         )
@@ -1293,7 +1293,7 @@ public class MenuBarManager: ObservableObject {
 
         // Changelog
         let changelogItem = NSMenuItem(
-            title: "Changelog",
+            title: L10n("Changelog"),
             action: #selector(openChangelog),
             keyEquivalent: ""
         )
@@ -1302,7 +1302,7 @@ public class MenuBarManager: ObservableObject {
 
         // Get Help
         let feedbackItem = NSMenuItem(
-            title: "Get Help...",
+            title: L10n("Get Help..."),
             action: #selector(openFeedback),
             keyEquivalent: ""
         )
@@ -1336,7 +1336,7 @@ public class MenuBarManager: ObservableObject {
 
         // Quit
         let quitItem = NSMenuItem(
-            title: "Quit Retrace",
+            title: L10n("Quit Retrace"),
             action: #selector(quit),
             keyEquivalent: "q"
         )

@@ -3120,7 +3120,8 @@ public class SimpleTimelineViewModel: ObservableObject {
             currentFrameID: currentTimelineFrame?.frame.id,
             currentImageFrameID: currentImageFrameID,
             hasCurrentImage: currentImage != nil,
-            hasVideo: currentTimelineFrame?.videoInfo != nil
+            // A still file is shown as an image, never through the video player.
+            hasVideo: currentTimelineFrame?.videoInfo?.isVideoBacked == true
         )
     }
 
@@ -12051,7 +12052,8 @@ public class SimpleTimelineViewModel: ObservableObject {
             ) {
                 clearCurrentImagePresentation()
                 frameNotReady = false
-                frameLoadError = timelineFrame.videoInfo == nil
+                // A video frame can still show through the player; a still or pixel-less frame cannot.
+                frameLoadError = timelineFrame.videoInfo?.isVideoBacked != true
             }
         }
     }
@@ -14201,6 +14203,16 @@ public class SimpleTimelineViewModel: ObservableObject {
             return
         }
 
+        if videoInfo.isStillBacked {
+            StillFrameImageLoader.loadNSImage(for: videoInfo) { [weak self] image in
+                guard let self, requestID == self.shiftDragDisplayRequestID else { return }
+                self.shiftDragDisplaySnapshot = image
+                self.shiftDragDisplaySnapshotFrameID = image == nil ? nil : frameID
+                completion?()
+            }
+            return
+        }
+
         guard let url = resolveVideoURLForShiftDragProbe(videoInfo: videoInfo) else {
             completion?()
             return
@@ -15102,6 +15114,17 @@ public class SimpleTimelineViewModel: ObservableObject {
         guard let videoInfo = currentVideoInfo else {
             Log.warning("[ZoomCopy] No currentVideoInfo for historical frame image extraction", category: .ui)
             completion(nil)
+            return
+        }
+
+        if videoInfo.isStillBacked {
+            zoomCopyRequestID &+= 1
+            let requestID = zoomCopyRequestID
+            cancelZoomCopyDecode(reason: "ui.timeline.zoom_copy_decode")
+            StillFrameImageLoader.loadNSImage(for: videoInfo) { [weak self] image in
+                guard let self, requestID == self.zoomCopyRequestID else { return }
+                completion(image)
+            }
             return
         }
 

@@ -9,6 +9,7 @@ You are responsible for the **Capture** module of Retrace. Your job is to implem
 ```
 Capture/
 ├── CaptureManager.swift           # Main CaptureProtocol implementation
+├── CaptureEventScheduling.swift   # Input debouncer (typing pause, scroll settle, clipboard check), adaptive heartbeat, activity probe, trigger counter
 ├── BoundedFrameChannel.swift      # Awaited capture handoff, count and pixel-byte budgets
 ├── ScreenCapture/
 │   ├── CaptureFrameCandidate.swift # Defer BGRA materialization for exact native duplicates
@@ -19,7 +20,7 @@ Capture/
 │   ├── ConferenceFaceBlurProcessor.swift # Vision face detection + irreversible conference-call face blur
 │   ├── DisplayMonitor.swift       # Track available displays
 │   ├── DisplaySwitchMonitor.swift # Detect display changes
-│   ├── MouseClickMonitor.swift    # Post-dispatch left-click capture monitor
+│   ├── MouseClickMonitor.swift    # Listen-only input timing tap: mouse-up, key-down, scroll; event kind only
 │   ├── ScreenLockStateMonitor.swift # Lock/screensaver state tracking
 │   ├── PrivateWindowMonitor.swift # Detect private browsing
 │   └── PermissionChecker.swift    # Screen recording permission
@@ -50,9 +51,26 @@ Capture/
     ├── ConferenceSessionPrivacyPolicyTests.swift
     ├── CaptureFrameCandidateTests.swift # Committed screenshot pixel/layout comparison
     ├── CapturePerformanceDiagnosticsTests.swift # Summary bounds, rate limits, and production log field retention
-    ├── CaptureTriggerSchedulingTests.swift
+    ├── CaptureTriggerSchedulingTests.swift # Timer and event-driven scheduling, heartbeat, fast skip; CaptureInputSchedulingPolicyTests
     └── DeduplicationTests.swift
 ```
+
+## Event-driven capture
+
+- `CaptureSchedulingMode.eventDriven` (default) captures on app switch (`app_switch`), focused-window change (`window_focus`), window-title change (`title`), click (`click`, on by default), typing pause (700 ms after the last key, at most once per 2 s), scroll settle (400 ms after the last scroll), pasteboard change (`clipboard`) and an adaptive `heartbeat`. `.timer` keeps the fixed `captureIntervalSeconds` schedule; preferences resolve through `CaptureSchedulingMode.resolved` (an explicit `captureMode`, else a customized interval keeps the timer).
+- `MouseClickMonitor` is one listen-only `CGEventTap` for leftMouseUp, rightMouseUp, keyDown and scrollWheel. The callback inspects only the event type; key codes, characters, modifiers, positions and deltas are never read or kept. It needs Input Monitoring and never prompts; without it click, typing and scroll triggers are inactive and window/heartbeat triggers continue.
+- The pasteboard is read only as `NSPasteboard.general.changeCount`, on the main actor, 0.3 s after a click or key press and before a heartbeat. No polling timer; contents are never read. A capture that ran after the arming input covers the change.
+- Heartbeat: every 10 s with input in the last 30 s, else every 60 s; suspended after 2 min without input, while the screen is locked or the display asleep (`SystemCaptureActivityProbe`; tests inject `CaptureActivityProbing`).
+- Captures are at least `minimumInterCaptureInterval` (1.0 s) apart. Clicks and window-focus changes inside that spacing are dropped; settled input, periodic captures and switches to another app are deferred to its end instead.
+- Before BGRA conversion an exact repeat (same window ID, app, title, redaction state, display, AX fingerprint and identical native pixels) is skipped and counted as deduplicated (`fast_skipped` in the pipeline log).
+- `capture_trigger_counts` (count-only, per stored trigger, kept/deduped/heartbeatSuspended) is reported once a minute and at stop through `onCaptureTriggerCounts`; the app also batches `mouse_click_capture` outcomes.
+- Stored `FrameCaptureTrigger` values are new strings in the existing TEXT column; legacy `mouse`, `window` and `interval` still decode and unknown values decode as nil.
+
+## Pixel density
+
+- `CapturePixelDensity.nominal` (default) stores one pixel per point: the display is captured with `.nominalResolution` (falling back to a high-quality downscale), and `maxResolution` (`captureResolution` preference: Original, 4K, 1080p, 720p) caps the stored size. `.native` keeps Retina pixels.
+- When `AccessibilityTextQualityRegistry` says an app's text must come from OCR (sampled AX recall below 0.4), the native capture is kept as a transient `CapturedFrame.ocrImage` for OCR only, converted to BGRA only for kept frames, stripped from the dedup reference, never journaled, encoded or persisted. It passes through the same privacy masking as the stored frame.
+- The accessibility collector reads up to 2,000 nodes within 120 ms (128 KiB cap) and turns on `AXManualAccessibility` once per process for Chromium browsers and Electron apps (`AccessibilityTreeEnabler`).
 
 ## Conference consent replay boundary
 
@@ -505,3 +523,11 @@ previously accepted receipts. Retire journal ownership before publishing that ch
 finalize encoding only on the consumer side. Empty display discovery must still publish
 an empty set, without waiting for a subsequent screenshot. Lifecycle events count toward
 the queue item limit and never spawn additional producers.
+
+### Permission monitoring cost
+
+`PermissionMonitor` polls every 60 seconds instead of every 2. It also checks when any app (including Retrace) becomes active and when a screen capture fails (`requestCheck()`, throttled to once per 2 seconds), which is when a revoked permission shows up.
+
+### Trigger preferences
+
+- `CaptureConfig` carries `captureOnTypingPause`, `captureOnScrollSettle`, `captureOnClipboardChange` (all on by default) and `heartbeatIntervalSeconds` (`CaptureTriggerPreferences`: default 10 s, clamped to 5–120 s). `CaptureManager` arms typing-pause and scroll-settle deadlines and the clipboard check only for enabled triggers, and uses the configured active heartbeat (the idle heartbeat stays 60 s). All three input triggers act only in event-driven capture and need Input Monitoring. Settings > Capture > When to Capture and `retrace config set capture.onTypingPause|onScrollSettle|onClipboardChange|heartbeatSeconds` change them; `ServiceContainer` reads them at launch and Settings applies changes to the running capture.

@@ -855,12 +855,23 @@ public actor AppCoordinator {
     private var shouldFlushPendingFrames = false
     private var pendingVideoWriterRotationReason: String?
     private var captureWALJournal: CaptureWALJournal?
+    /// The storage mode capture last applied (writer bitrate, journal rotation, change metric); nil until the
+    /// first frame of this launch.
+    private var appliedCaptureStorageMode: StorageMode?
 
     // Permission monitoring - stops recording gracefully if permissions are revoked
     private var permissionMonitorSetup = false
 
     // Storage health notifications (volume mount, used to trigger cache validation)
     private var storageHealthObserverTokens: [NSObjectProtocol] = []
+
+    // External library drive: recording pauses while it is being ejected and resumes if it stays
+    private var storageVolumeMonitor: StorageVolumeMonitor?
+    private var storageEjectResumeTask: Task<Void, Never>?
+    private var isPausedForStorageEject = false
+    /// A normal eject fails while the database is open; this long after one, a still-mounted drive means
+    /// it did not happen.
+    static let storageEjectResumeDelay: Duration = .seconds(20)
 
     // Display topology monitoring (tracks connect/disconnect display sessions)
     private var displayTopologyObserver: NSObjectProtocol?
@@ -1106,6 +1117,9 @@ public actor AppCoordinator {
         Log.info("Initializing AppCoordinator...", category: .app)
         try await services.initialize()
         await RetraceCLIService.flushPendingMetrics(coordinator: self)
+        await StorageVolumeMonitor.flushDeferredRecoveryMetrics(defaults: Self.userDefaultsSuite) { metadata in
+            try await self.recordMetricEvent(metricType: .recordingRecoveryAction, metadata: metadata)
+        }
 
         if await services.storage.isWALReady() {
             _ = scheduleCrashRecoveryIfNeeded(
@@ -1128,6 +1142,8 @@ public actor AppCoordinator {
         startOrphanedVideoCleanup()
         await recordDBStorageSnapshot(reason: "initialize")
         startDBStorageSnapshotTask()
+
+        await startStorageVolumeMonitoring()
 
         // Log auto-start state for debugging
         let shouldAutoStart = Self.shouldAutoStartRecording()
@@ -1194,6 +1210,12 @@ public actor AppCoordinator {
     }
 
     func prepareForPipelineStart() async throws {
+        // Without its drive the library path is just a folder name: writing there would scatter
+        // recordings onto the startup disk, away from the database.
+        let storageRoot = await services.storage.getStorageDirectory().path
+        if case .unmounted = AppPaths.storageVolumeStatus(forPath: storageRoot) {
+            throw AppError.storageUnavailable(reason: "The drive that holds the Retrace library is not connected.")
+        }
         try await services.storage.validateCaptureReadiness()
         try await runCrashRecoveryBeforePipelineStartIfNeeded()
     }
@@ -1463,7 +1485,11 @@ public actor AppCoordinator {
     #if DEBUG
     /// Runs the production recording loop with a controlled capture source. Tests
     /// use real storage/encoding while isolating capture permissions and user data.
-    func startPipelineForTesting(frameStream: AsyncStream<CapturedFrame>, journal: CaptureWALJournal? = nil) {
+    func startPipelineForTesting(
+        frameStream: AsyncStream<CapturedFrame>,
+        journal: CaptureWALJournal? = nil,
+        storageModeSource: PipelineStorageModeSource = .fixed(.leanVideo)
+    ) {
         captureWALJournal = journal
         precondition(!isRunning)
         isRunning = true
@@ -1471,7 +1497,7 @@ public actor AppCoordinator {
         statusHolder.update(isRunning: true, startTime: pipelineStartTime)
         resetUnexpectedRecordingProgressTracking()
         saveRecordingState(true)
-        captureTask = Task { await runPipeline(frameStream: frameStream) }
+        captureTask = Task { await runPipeline(frameStream: frameStream, storageModeSource: storageModeSource) }
     }
 
     func waitForPipelineForTesting() async {
@@ -1572,6 +1598,11 @@ public actor AppCoordinator {
                 timestamp: timestamp
             )
         }
+        // Count-only, batched by capture once a minute and at stop.
+        services.capture.onCaptureTriggerCounts = { [weak self] report, timestamp in
+            guard let self else { return }
+            await self.recordCaptureTriggerCountsMetric(report, timestamp: timestamp)
+        }
         await services.capture.setOnConferenceFramePrivacyEvent { [weak self] event in
             guard let self else { return }
             await self.updateConferenceConsentMenuState(with: event)
@@ -1583,6 +1614,8 @@ public actor AppCoordinator {
         captureWALJournal = journal
         await services.capture.setFramePersistenceHandler { [weak self, journal] frame in
             guard let self, await self.shouldJournalCapturedFrame(frame) else { return nil }
+            // Still modes write each kept frame's own file in the pipeline, so nothing goes to the capture WAL.
+            guard await self.applyCaptureStorageModeIfChanged() == .leanVideo else { return frame }
             return await self.persistCapturedFrameWithRecovery(frame, journal: journal)
         }
         await services.capture.setDisplayJournalRetirementHandler { [journal] displays in
@@ -1608,8 +1641,9 @@ public actor AppCoordinator {
         #if DEBUG
         debugInterruptEncodingOnNextAppend = false
         #endif
+        await recoverUnwrittenStillFrames()
         captureTask = Task {
-            await runPipeline()
+            await runPipeline(storageModeSource: .preferences)
         }
         // ⚠️ RELEASE 2 ONLY
         // audioTask = Task {
@@ -1665,6 +1699,8 @@ public actor AppCoordinator {
         // try await services.audioCapture.stopCapture()
 
         await drainingTask?.value
+        // Frames still waiting for OCR are read from the journal or video later.
+        RecentCapturedFrameCache.shared.removeAll()
 
         Log.info("Capture pipeline stopped successfully", category: .app)
     }
@@ -1741,6 +1777,95 @@ public actor AppCoordinator {
         await services.storage.validateCaches()
     }
 
+    // MARK: - External Library Drive
+
+    /// Watches the drive holding the library, when that is an external drive, for the rest of the session.
+    func startStorageVolumeMonitoring() async {
+        guard storageVolumeMonitor == nil else { return }
+        let storageRoot = await services.storage.getStorageDirectory().path
+        let monitor = StorageVolumeMonitor(storageRoot: storageRoot) { [weak self] event in
+            guard event != .didUnmount else {
+                // Acted on here, on the main thread, rather than after waiting for the coordinator.
+                Self.handleStorageVolumeDisconnected()
+                return
+            }
+            Task { await self?.handleStorageVolumeEvent(event) }
+        }
+        monitor.start()
+        storageVolumeMonitor = monitor
+    }
+
+    private func stopStorageVolumeMonitoring() {
+        storageVolumeMonitor?.stop()
+        storageVolumeMonitor = nil
+        storageEjectResumeTask?.cancel()
+        storageEjectResumeTask = nil
+    }
+
+    /// The drive is gone. Nothing here may reach the database: SQLite reads part of it through a memory
+    /// mapping, which raises SIGBUS once its volume has disappeared. The metric waits for the next launch.
+    private nonisolated static func handleStorageVolumeDisconnected() {
+        Log.warning("[StorageVolume] The drive holding the library was disconnected; relaunching to wait for it", category: .app)
+        StorageVolumeMonitor.deferRecoveryMetric(
+            action: "relaunched",
+            reason: "storage_volume_unmounted",
+            defaults: userDefaultsSuite
+        )
+        NotificationCenter.default.post(name: StorageVolumeNotification.didDisconnect, object: nil)
+    }
+
+    func handleStorageVolumeEvent(_ event: StorageVolumeEvent) async {
+        switch event {
+        case .willUnmount:
+            guard isRunning else { return }
+            Log.info("[StorageVolume] The drive holding the library is being ejected; pausing recording", category: .app)
+            isPausedForStorageEject = true
+            do {
+                // Finish the current segments while the drive is still there. Recording stays on in the
+                // saved state, so a relaunch picks it up again.
+                try await stopPipeline(persistState: false)
+            } catch {
+                Log.error("[StorageVolume] Failed to pause recording for the eject", category: .app, error: error)
+            }
+            try? await recordMetricEvent(
+                metricType: .recordingRecoveryAction,
+                metadata: Self.metricMetadata(["action": "paused", "reason": "storage_volume_ejecting"])
+            )
+            storageEjectResumeTask?.cancel()
+            storageEjectResumeTask = Task { [weak self] in
+                try? await Task.sleep(for: Self.storageEjectResumeDelay)
+                guard !Task.isCancelled else { return }
+                await self?.resumeAfterStorageEject(reason: "eject_cancelled")
+            }
+        case .didMount:
+            await resumeAfterStorageEject(reason: "storage_volume_mounted")
+        case .didUnmount:
+            // Handled on the main thread by `handleStorageVolumeDisconnected`; the app relaunches.
+            break
+        }
+    }
+
+    /// Resumes recording paused for an eject that did not happen.
+    private func resumeAfterStorageEject(reason: String) async {
+        guard isPausedForStorageEject else { return }
+        let storageRoot = await services.storage.getStorageDirectory().path
+        guard AppPaths.isStorageVolumeAvailable(path: storageRoot) else { return }
+        storageEjectResumeTask?.cancel()
+        storageEjectResumeTask = nil
+        isPausedForStorageEject = false
+        guard !isRunning else { return }
+        do {
+            try await startPipeline()
+            Log.info("[StorageVolume] The drive was not ejected; recording resumed", category: .app)
+            try? await recordMetricEvent(
+                metricType: .recordingRecoveryAction,
+                metadata: Self.metricMetadata(["action": "resumed", "reason": reason])
+            )
+        } catch {
+            Log.error("[StorageVolume] Failed to resume recording after the eject", category: .app, error: error)
+        }
+    }
+
     /// Fixed diagnostic vocabulary deliberately excludes paths and error messages.
     private nonisolated static func recordingRecoveryReason(_ error: Error) -> String {
         if case StorageError.fileWriteFailed(_, let detail) = error {
@@ -1786,6 +1911,7 @@ public actor AppCoordinator {
         await timelineStillDiskWriter.shutdown()
         stopStorageHealthNotifications()
         StorageHealthMonitor.shared.stopMonitoring()
+        stopStorageVolumeMonitoring()
 
         Log.info("Shutting down AppCoordinator...", category: .app)
         try await services.shutdown()
@@ -2330,7 +2456,7 @@ public actor AppCoordinator {
     private nonisolated static func frameWithoutJournalReceipt(_ frame: CapturedFrame) -> CapturedFrame {
         CapturedFrame(timestamp: frame.timestamp, imageData: frame.imageData, width: frame.width,
             height: frame.height, bytesPerRow: frame.bytesPerRow, metadata: frame.metadata,
-            accessibilitySnapshot: frame.accessibilitySnapshot)
+            accessibilitySnapshot: frame.accessibilitySnapshot, ocrImage: frame.ocrImage)
     }
 
     private func shouldJournalCapturedFrame(_ frame: CapturedFrame) -> Bool {
@@ -2345,7 +2471,8 @@ public actor AppCoordinator {
         frameStream suppliedFrameStream: AsyncStream<CapturedFrame>? = nil,
         eventStream suppliedEventStream: AsyncStream<CaptureStreamEvent>? = nil,
         cacheCapturedStills: Bool = true,
-        reportUnexpectedStops: Bool = true
+        reportUnexpectedStops: Bool = true,
+        storageModeSource: PipelineStorageModeSource = .fixed(.leanVideo)
     ) async {
         guard !isPipelineLoopActive else { return }
         isPipelineLoopActive = true
@@ -2458,6 +2585,30 @@ public actor AppCoordinator {
                 if frame.journalReceipt == nil { continue }
             }
 
+            // Still storage (hybrid, eventStills, textOnly): frames the capture WAL did not take get their own
+            // file and go to OCR at once. Journaled frames (captured before a switch) finish on video.
+            if frame.journalReceipt == nil {
+                let storageMode = pipelineStorageMode(storageModeSource)
+                if storageMode != .leanVideo {
+                    if !writersByResolution.isEmpty {
+                        pendingVideoWriterRotationReason = pendingVideoWriterRotationReason ?? "storage_mode_\(storageMode.rawValue)"
+                        await rotateActiveVideoWritersIfNeeded(&writersByResolution)
+                    }
+                    guard await persistStillModeFrame(
+                        frame,
+                        mode: storageMode,
+                        reportUnexpectedStops: reportUnexpectedStops
+                    ) else {
+                        if Task.isCancelled || (!isRunning && reportUnexpectedStops) { break captureLoop }
+                        continue captureLoop
+                    }
+                    maybeLogPipelineMemory(reason: "steady-state")
+                    totalFramesProcessed += 1
+                    statusHolder.incrementFrames()
+                    continue captureLoop
+                }
+            }
+
             var retryAttempt = 0
             while !Task.isCancelled && (retryAttempt == 0 || isRunning || !reportUnexpectedStops) {
                 if frame.journalReceipt == nil && Self.shouldSuppressTimelineCapture(
@@ -2561,6 +2712,8 @@ public actor AppCoordinator {
                         source: .native
                     )
                     let frameID = try await services.database.insertFrame(frameRef, accessibilitySnapshot: frame.accessibilitySnapshot)
+                    // OCR reads these pixels (and any OCR-only 2x copy) from memory when it gets here soon enough.
+                    RecentCapturedFrameCache.shared.insert(frame, frameID: frameID)
                     let acceptedAt = Date()
                     recordAcceptedFrameProgress(at: acceptedAt)
                     await persistGlobalMousePositionIfNeeded(
@@ -2824,6 +2977,218 @@ public actor AppCoordinator {
         captureTask = nil
     }
 
+    // MARK: - Still storage (hybrid, eventStills, textOnly)
+
+    /// Where `runPipeline` takes the storage mode from: the user's setting, or a fixed mode (tests).
+    enum PipelineStorageModeSource: Sendable, Equatable {
+        case preferences
+        case fixed(StorageMode)
+    }
+
+    private static let lastRecordedStorageModeKey = "storageModeLastRecorded"
+
+    /// The storage mode setting, hybrid when unset or unknown.
+    func currentStorageMode() -> StorageMode {
+        StorageMode.resolved(storedMode: recordingDefaults.string(forKey: StorageMode.preferenceKey))
+    }
+
+    private func pipelineStorageMode(_ source: PipelineStorageModeSource) -> StorageMode {
+        switch source {
+        case .fixed(let mode): return mode
+        case .preferences: return appliedCaptureStorageMode ?? currentStorageMode()
+        }
+    }
+
+    /// Reads the storage mode setting and, when it changed, applies it to capture: leanVideo writers get their
+    /// explicit 1x bitrate, the capture journal starts new writers, and the change is recorded once.
+    @discardableResult
+    func applyCaptureStorageModeIfChanged() async -> StorageMode {
+        let mode = currentStorageMode()
+        guard appliedCaptureStorageMode != mode else { return mode }
+        let previous = appliedCaptureStorageMode
+        appliedCaptureStorageMode = mode
+        await services.storage.setCaptureTargetBitrate(mode.writesVideo ? StorageMode.leanVideoTargetBitrate : nil)
+        if previous != nil {
+            // Writers the journal holds may have been finalized by a still-mode frame; start fresh ones.
+            await captureWALJournal?.rotate()
+        }
+        await recordStorageModeChangeIfNeeded(mode, source: "capture")
+        return mode
+    }
+
+    /// Records `storage_mode_changed` when the mode differs from the one last recorded (persisted, so a relaunch
+    /// in the same mode records nothing).
+    private func recordStorageModeChangeIfNeeded(_ mode: StorageMode, source: String) async {
+        let previous = recordingDefaults.string(forKey: Self.lastRecordedStorageModeKey)
+        guard previous != mode.rawValue else { return }
+        recordingDefaults.set(mode.rawValue, forKey: Self.lastRecordedStorageModeKey)
+        try? await recordMetricEvent(
+            metricType: .storageModeChanged,
+            metadata: Self.metricMetadata(["from": previous ?? "unset", "to": mode.rawValue, "source": source])
+        )
+    }
+
+    /// Saves one frame in a still mode: its database row, its HEIC file (none in textOnly), then OCR at once,
+    /// reading the in-memory capture or the file. No video writer, capture WAL or JPEG timeline still is
+    /// involved. Returns false when the frame was not saved (no app segment, or recording stopped while a
+    /// step kept failing).
+    private func persistStillModeFrame(
+        _ frame: CapturedFrame,
+        mode: StorageMode,
+        reportUnexpectedStops: Bool
+    ) async -> Bool {
+        let recordingSession = pipelineStartTime
+
+        // Each database step retries on its own, so a retry never inserts a frame twice. Like video writes,
+        // one failing frame is kept in memory while storage recovers, not an unbounded backlog.
+        func retrying<T>(_ body: () async throws -> T) async -> T? {
+            var attempt = 0
+            while !Task.isCancelled && (attempt == 0 || isRunning || !reportUnexpectedStops) {
+                if attempt > 0, reportUnexpectedStops, pipelineStartTime != recordingSession { return nil }
+                do {
+                    return try await body()
+                } catch {
+                    totalErrors += 1
+                    statusHolder.incrementErrors()
+                    await setRecordingInterrupted(true, reason: Self.recordingRecoveryReason(error))
+                    attempt += 1
+                    let delay = min(30.0, 0.25 * pow(2.0, Double(min(attempt - 1, 7))))
+                    let message: PrivacyLogMessage = "[StillStorage] Database step failed attempt=\(attempt) retrySeconds=\(delay) systemCode=\((error as NSError).code)"
+                    Log.warning(message, category: .app)
+                    do { try await Task.sleep(for: .seconds(delay)) } catch { return nil }
+                }
+            }
+            return nil
+        }
+
+        guard let trackedSegment = await retrying({ try await self.trackSessionChange(frame: frame) }) else {
+            return false
+        }
+        guard let appSegmentID = trackedSegment else {
+            Log.warning("No segment available for frame insertion (display=\(frame.metadata.displayID))", category: .app)
+            return false
+        }
+
+        let mediaKind: FrameMediaKind = mode.keepsPixels ? .still : .none
+        let frameRef = FrameReference(
+            id: FrameID(value: 0),
+            timestamp: frame.timestamp,
+            segmentID: AppSegmentID(value: appSegmentID),
+            videoID: VideoSegmentID(value: 0),
+            frameIndexInSegment: 0,
+            metadata: frame.metadata,
+            source: .native,
+            mediaKind: mediaKind
+        )
+        guard let frameID = await retrying({
+            try await self.services.database.insertFrame(frameRef, accessibilitySnapshot: frame.accessibilitySnapshot)
+        }) else {
+            return false
+        }
+
+        // OCR reads these pixels (and any OCR-only 2x copy) from memory when it gets here soon enough.
+        RecentCapturedFrameCache.shared.insert(frame, frameID: frameID)
+        recordAcceptedFrameProgress(at: Date())
+        await persistGlobalMousePositionIfNeeded(frameID: frameID, capturedFrame: frame)
+        scheduleInPageURLMetadataCaptureIfNeeded(frameID: frameID, frameMetadata: frame.metadata)
+
+        var savedPixels = false
+        if mediaKind == .still {
+            let relativePath = StillFrameCodec.relativePath(frameID: frameID, capturedAt: frame.timestamp)
+            do {
+                _ = try await services.storage.writeStillFrame(frame, relativePath: relativePath)
+                savedPixels = true
+            } catch {
+                // Only the pixels are lost: OCR still reads the in-memory capture and the frame keeps its text.
+                totalErrors += 1
+                statusHolder.incrementErrors()
+                await setRecordingInterrupted(true, reason: Self.recordingRecoveryReason(error))
+                let message: PrivacyLogMessage = "[StillStorage] Still write failed; frame kept as text only systemCode=\((error as NSError).code)"
+                Log.warning(message, category: .app)
+            }
+            let readable: Void? = await retrying {
+                if savedPixels {
+                    _ = try await self.services.database.setStillLocation(frameID: frameID, stillPath: relativePath, encodedAt: Date())
+                } else {
+                    try await self.services.database.markStillPixelsUnavailable(frameID: frameID)
+                    try await self.services.database.markTextOnlyFrameReadable(frameID: frameID, at: Date())
+                }
+            }
+            // Startup recovery finishes a frame left unreadable here (it adopts the file or keeps the text).
+            guard readable != nil else { return false }
+        } else {
+            let readable: Void? = await retrying {
+                try await self.services.database.markTextOnlyFrameReadable(frameID: frameID, at: Date())
+            }
+            guard readable != nil else { return false }
+        }
+
+        guard let processingQueue = await services.processingQueue else {
+            Log.error("Processing queue not initialized", category: .app)
+            return true
+        }
+        let enqueued: Void? = await retrying { try await processingQueue.enqueue(frameID: frameID) }
+        guard enqueued != nil else { return false }
+        recordReadableFrameProgress(at: Date())
+        if savedPixels || mediaKind == .none {
+            await setRecordingInterrupted(false, reason: "writes_resumed")
+        }
+        return true
+    }
+
+    /// Finishes still frames a crash left between their row and their file: a file that reached disk is adopted,
+    /// otherwise the frame keeps only its text. Text-only frames left unreadable become readable. All of them
+    /// then go to OCR like any other frame.
+    func recoverUnwrittenStillFrames() async {
+        let storageRoot = await services.storage.getStorageDirectory()
+        guard AppPaths.isStorageVolumeAvailable(path: storageRoot.path) else { return }
+        // Still files of frames deleted just before a crash or quit.
+        let deletionJournal = RetentionJournal<String>(
+            url: storageRoot.appendingPathComponent(Self.deletedFrameStillJournalFileName)
+        )
+        if let pending = try? deletionJournal.pendingKeys(), !pending.isEmpty {
+            await deleteUnreferencedStills((journal: deletionJournal, paths: [], root: storageRoot))
+        }
+        var adopted = 0
+        var textOnly = 0
+        var recoveredFrameIDs: [Int64] = []
+        do {
+            for row in try await services.database.unwrittenStillFrames(limit: 5_000) {
+                let relativePath = StillFrameCodec.relativePath(frameID: row.frameID, capturedAt: row.createdAt)
+                if let url = try? StillFrameCodec.fileURL(relativePath: relativePath, storageRoot: storageRoot),
+                   StillFrameCodec.pixelSize(at: url) != nil {
+                    _ = try await services.database.setStillLocation(
+                        frameID: row.frameID,
+                        stillPath: relativePath,
+                        encodedAt: Date()
+                    )
+                    adopted += 1
+                } else {
+                    try await services.database.markStillPixelsUnavailable(frameID: row.frameID)
+                    textOnly += 1
+                }
+                recoveredFrameIDs.append(row.frameID)
+            }
+            let unreadableTextOnly = try await services.database.textOnlyFramesLeftUnreadable(limit: 5_000)
+            for frameID in unreadableTextOnly {
+                try await services.database.markTextOnlyFrameReadable(frameID: frameID, at: Date())
+            }
+            recoveredFrameIDs.append(contentsOf: unreadableTextOnly)
+        } catch {
+            Log.error("[StillStorage] Recovering unwritten stills failed", category: .app, error: error)
+        }
+        guard !recoveredFrameIDs.isEmpty else { return }
+        if let processingQueue = await services.processingQueue {
+            for frameID in recoveredFrameIDs {
+                try? await processingQueue.enqueue(frameID: frameID)
+            }
+        }
+        Log.info(
+            "[StillStorage] Recovered stills adopted=\(adopted) textOnly=\(textOnly) total=\(recoveredFrameIDs.count)",
+            category: .app
+        )
+    }
+
     private func rotateActiveVideoWritersIfNeeded(
         _ writersByResolution: inout [String: VideoWriterState]
     ) async {
@@ -3048,13 +3413,56 @@ public actor AppCoordinator {
     }
 
     private func persistNativeFrameDeletionIntent(frameIDs: [Int64]) async throws -> FrameDeletionResult {
+        let stillJournal = try await recordStillDeletionIntent(
+            try await services.database.stillPaths(forFrameIDs: frameIDs)
+        )
         let result = try await services.database.deleteOrScheduleNativeFramesForDeletion(frameIDs: frameIDs)
+        await deleteUnreferencedStills(stillJournal)
         return await finalizeNativeFrameDeletionIntent(result)
     }
 
     private func persistNativeFrameDeletionIntent(newerThan date: Date) async throws -> FrameDeletionResult {
+        let stillJournal = try await recordStillDeletionIntent(
+            try await services.database.stillPaths(capturedAfter: date)
+        )
         let result = try await services.database.deleteOrScheduleNativeFramesForDeletion(newerThan: date)
+        await deleteUnreferencedStills(stillJournal)
         return await finalizeNativeFrameDeletionIntent(result)
+    }
+
+    static let deletedFrameStillJournalFileName = "frame-deletion-pending-stills.json"
+
+    /// Records the still files of frames about to be deleted, before their rows go, so a crash in between
+    /// cannot leave their pixels behind. Nil when there are none.
+    private func recordStillDeletionIntent(
+        _ stillPaths: [String]
+    ) async throws -> (journal: RetentionJournal<String>, paths: [String], root: URL)? {
+        guard !stillPaths.isEmpty else { return nil }
+        let root = await services.storage.getStorageDirectory()
+        let journal = RetentionJournal<String>(url: root.appendingPathComponent(Self.deletedFrameStillJournalFileName))
+        try journal.record(stillPaths)
+        return (journal, stillPaths, root)
+    }
+
+    /// Deletes recorded still files that no frame points at any more (also retrying earlier leftovers).
+    private func deleteUnreferencedStills(_ recorded: (journal: RetentionJournal<String>, paths: [String], root: URL)?) async {
+        guard let recorded else { return }
+        let database = services.database
+        do {
+            _ = try await recorded.journal.process(
+                candidates: recorded.paths,
+                saveEvery: 200,
+                deleteDatabase: { path in try await !database.isStillPathReferenced(path) },
+                deleteFile: { path in
+                    let url = try StillFrameCodec.fileURL(relativePath: path, storageRoot: recorded.root)
+                    let freed = try StillFrameCodec.removeFile(at: url)
+                    StillFrameCodec.syncDirectory(url.deletingLastPathComponent())
+                    return freed
+                }
+            )
+        } catch {
+            Log.warning("[StillStorage] Deleted frames' still files will be retried errorCode=\((error as NSError).code)", category: .app)
+        }
     }
 
     private func recordDeleteMetric(
@@ -3948,12 +4356,13 @@ public actor AppCoordinator {
 
     /// Advanced search with filters
     /// Routes to DataAdapter which prioritizes Rewind data source
-    public nonisolated func search(query: SearchQuery, rerank: Bool = true) async throws -> SearchResults {
+    /// `recordsMetrics: false` (AI agent sessions) writes no per-search metric rows.
+    public nonisolated func search(query: SearchQuery, rerank: Bool = true, recordsMetrics: Bool = true) async throws -> SearchResults {
         // Try DataAdapter first (routes to Rewind if available)
         if let adapter = await services.dataAdapter {
             do {
-                let results = try await adapter.search(query: query, rerank: rerank)
-                recordSemanticSearchMetricIfNeeded(for: results)
+                let results = try await adapter.search(query: query, rerank: rerank, recordsMetrics: recordsMetrics)
+                if recordsMetrics { recordSemanticSearchMetricIfNeeded(for: results) }
                 return results
             } catch {
                 Log.warning(
@@ -4443,6 +4852,17 @@ public actor AppCoordinator {
 
         let frame = frameWithVideoInfo.frame
         let imageData: Data
+
+        // A still is the capture itself until OCR and any redaction burn-in are final; only then is it exported.
+        if let videoInfo = frameWithVideoInfo.videoInfo, videoInfo.isStillBacked,
+           frame.source == .native,
+           try await !services.database.isFrameProcessingFinal(frameID: frameID.value) {
+            throw NSError(
+                domain: "AppCoordinator",
+                code: 425,
+                userInfo: [NSLocalizedDescriptionKey: "Frame \(frameID.value) is still being processed; export it once OCR and redaction are finished."]
+            )
+        }
 
         if let videoInfo = frameWithVideoInfo.videoInfo {
             imageData = try await getFrameImageFromPath(
@@ -5453,6 +5873,16 @@ public actor AppCoordinator {
             throw AppError.ocrReprocessBlockedForRedactedFrame(frameID: frameID.value)
         }
 
+        // A frame whose pixels the storage cap purged keeps its text. Running OCR again would erase that text
+        // with nothing left to read it back from.
+        guard try await services.database.frameHasPixels(frameID: frameID.value) else {
+            Log.warning(
+                "[OCR-REPROCESS] Refusing to reprocess frame \(frameID.value) because its pixels are no longer stored",
+                category: .processing
+            )
+            throw AppError.ocrReprocessUnavailableWithoutPixels(frameID: frameID.value)
+        }
+
         // Clear existing OCR nodes for this frame
         try await services.database.deleteNodes(frameID: frameID)
         Log.info("[OCR-REPROCESS] Deleted nodes for frame \(frameID.value)", category: .processing)
@@ -5628,20 +6058,50 @@ public actor AppCoordinator {
         )
     }
 
+    /// Click outcomes waiting for the next batched write. Clicks are frequent and
+    /// click capture is on by default, so only an unavailable monitor is written at once.
+    private var pendingMouseClickOutcomes: [MouseClickCaptureOutcome: Int] = [:]
+
     private func recordMouseClickCaptureMetricIfNeeded(
         outcome: MouseClickCaptureOutcome,
         timestamp: Date
     ) async {
-        let metadata = Self.metricMetadata([
-            "trigger": "mouse_click",
-            "outcome": outcome.rawValue,
-            "button": "left"
-        ])
-
+        guard outcome == .monitorUnavailable else {
+            pendingMouseClickOutcomes[outcome, default: 0] += 1
+            return
+        }
         try? await recordMetricEvent(
             metricType: .mouseClickCapture,
             timestamp: timestamp,
-            metadata: metadata
+            metadata: Self.metricMetadata(["trigger": "mouse_click", "outcome": outcome.rawValue, "count": 1])
+        )
+    }
+
+    private func flushMouseClickCaptureMetrics(timestamp: Date) async {
+        let pending = pendingMouseClickOutcomes
+        pendingMouseClickOutcomes = [:]
+        for (outcome, count) in pending.sorted(by: { $0.key.rawValue < $1.key.rawValue }) where count > 0 {
+            try? await recordMetricEvent(
+                metricType: .mouseClickCapture,
+                timestamp: timestamp,
+                metadata: Self.metricMetadata(["trigger": "mouse_click", "outcome": outcome.rawValue, "count": count])
+            )
+        }
+    }
+
+    private func recordCaptureTriggerCountsMetric(_ report: CaptureTriggerCountsReport, timestamp: Date) async {
+        await flushMouseClickCaptureMetrics(timestamp: timestamp)
+        var payload: [String: Any] = [
+            "mode": report.mode,
+            "kept": report.kept.values.reduce(0, +),
+            "deduped": report.deduped,
+            "heartbeatSuspended": report.heartbeatSuspended
+        ]
+        for (trigger, count) in report.kept { payload[trigger] = count }
+        try? await recordMetricEvent(
+            metricType: .captureTriggerCounts,
+            timestamp: timestamp,
+            metadata: Self.metricMetadata(payload)
         )
     }
 
@@ -7010,6 +7470,7 @@ public enum AppError: Error {
     case notRunning
     case processingQueueNotAvailable
     case ocrReprocessBlockedForRedactedFrame(frameID: Int64)
+    case ocrReprocessUnavailableWithoutPixels(frameID: Int64)
 }
 
 extension AppError: LocalizedError {
@@ -7029,6 +7490,8 @@ extension AppError: LocalizedError {
             return "The processing queue is not available."
         case .ocrReprocessBlockedForRedactedFrame(let frameID):
             return "OCR refresh is not available for frame \(frameID) because it contains protected redacted text."
+        case .ocrReprocessUnavailableWithoutPixels(let frameID):
+            return "OCR refresh is not available for frame \(frameID) because its screenshot is no longer stored. Its text is kept."
         }
     }
 }

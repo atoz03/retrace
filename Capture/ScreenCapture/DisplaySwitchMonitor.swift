@@ -110,8 +110,9 @@ actor DisplaySwitchMonitor {
                 // Callback when window moved or focused window changed
                 guard let refcon = refcon else { return }
                 let monitor = Unmanaged<DisplaySwitchMonitorRef>.fromOpaque(refcon).takeUnretainedValue()
+                let titleChanged = (notification as String) == kAXTitleChangedNotification
                 Task {
-                    await monitor.monitor.handleWindowChangeFromAX()
+                    await monitor.monitor.handleWindowChangeFromAX(titleChanged: titleChanged)
                 }
             }
         ) else {
@@ -158,7 +159,7 @@ actor DisplaySwitchMonitor {
 
     /// Handle window change from AX observer (window focus change within app)
     /// Triggers immediate capture callback and then checks for display switch
-    func handleWindowChangeFromAX() async {
+    func handleWindowChangeFromAX(titleChanged: Bool = false) async {
         // Check permission first - if revoked, clean up and notify
         guard PermissionMonitor.shared.hasAccessibilityPermission() else {
             Log.warning("[DisplaySwitchMonitor] AX callback received but permission revoked - cleaning up", category: .capture)
@@ -172,11 +173,12 @@ actor DisplaySwitchMonitor {
         let frontmostApp = await MainActor.run {
             Self.applicationSnapshot(NSWorkspace.shared.frontmostApplication)
         }
-        let event = makeWindowChangeEvent(
+        var event = makeWindowChangeEvent(
             source: .axActivation,
             activatedApp: nil,
             workspaceFrontmostApp: frontmostApp
         )
+        event.titleChanged = titleChanged
         // Notify window change for immediate capture
         if let callback = onWindowChange {
             await callback(event)

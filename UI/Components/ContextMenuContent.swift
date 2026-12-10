@@ -183,6 +183,11 @@ struct ContextMenuContent: View {
             return
         }
 
+        if videoInfo.isStillBacked {
+            StillFrameImageLoader.loadNSImage(for: videoInfo) { completion($0) }
+            return
+        }
+
         var actualVideoPath = videoInfo.videoPath
         if !FileManager.default.fileExists(atPath: actualVideoPath) {
             let pathWithExtension = actualVideoPath + ".mp4"

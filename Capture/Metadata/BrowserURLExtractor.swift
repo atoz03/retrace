@@ -549,7 +549,7 @@ struct BrowserURLExtractor: Sendable {
     }
 
     /// Check whether a bundle ID should use Chromium-specific URL extraction.
-    private static func isChromiumBrowser(_ bundleID: String) -> Bool {
+    static func isChromiumBrowser(_ bundleID: String) -> Bool {
         if chromiumExactBundleIDs.contains(bundleID) {
             return true
         }
@@ -1529,7 +1529,7 @@ struct BrowserURLExtractor: Sendable {
     /// Chromium and Electron apps don't fully expose their AX tree by default for performance.
     /// Setting AXManualAccessibility = true forces them to build the accessibility tree.
     /// This is the programmatic equivalent of enabling VoiceOver or using Accessibility Inspector.
-    private static func enableAccessibilityIfNeeded(_ appElement: AXUIElement) {
+    static func enableAccessibilityIfNeeded(_ appElement: AXUIElement) {
         // Check if already accessible by trying to get enhanced user interface
         var value: CFTypeRef?
         let result = AXUIElementCopyAttributeValue(

@@ -62,16 +62,32 @@ struct SystemSettingsOpener {
         NSWorkspace.shared.open(url)
     }
 
+    private static func openPrivacyPane(_ anchor: String) {
+        let candidates = [
+            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?\(anchor)",
+            "x-apple.systempreferences:com.apple.preference.security?\(anchor)"
+        ]
+        for candidate in candidates {
+            if let url = URL(string: candidate), NSWorkspace.shared.open(url) {
+                return
+            }
+        }
+        openSystemSettingsApp()
+    }
+
     /// Open Accessibility privacy settings
     static func openAccessibilitySettings() {
-        let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
-        NSWorkspace.shared.open(url)
+        openPrivacyPane("Privacy_Accessibility")
     }
 
     /// Open Screen Recording privacy settings
     static func openScreenRecordingSettings() {
-        let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
-        NSWorkspace.shared.open(url)
+        openPrivacyPane("Privacy_ScreenCapture")
+    }
+
+    /// Open Input Monitoring privacy settings
+    static func openListenEventSettings() {
+        openPrivacyPane("Privacy_ListenEvent")
     }
 }
 

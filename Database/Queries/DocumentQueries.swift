@@ -72,9 +72,12 @@ enum DocumentQueries {
     // MARK: - Update
 
     static func update(db: OpaquePointer, id: Int64, content: String) throws {
+        // Rewritten text (for example after redaction) must also replace its CJK
+        // bigrams, or the old wording would stay searchable in the shadow column.
+        let otherText = try FTSQueries.getContent(db: db, docid: id)?.chromeText
         let sql = """
             UPDATE searchRanking
-            SET text = ?
+            SET text = ?, cjk = ?
             WHERE rowid = ?;
             """
 
@@ -91,7 +94,12 @@ enum DocumentQueries {
         }
 
         sqlite3_bind_text(statement, 1, content, -1, SQLITE_TRANSIENT)
-        sqlite3_bind_int64(statement, 2, id)
+        if let shadow = CJKSearchIndexQueries.shadowText(mainText: content, otherText: otherText) {
+            sqlite3_bind_text(statement, 2, shadow, -1, SQLITE_TRANSIENT)
+        } else {
+            sqlite3_bind_null(statement, 2)
+        }
+        sqlite3_bind_int64(statement, 3, id)
 
         guard sqlite3_step(statement) == SQLITE_DONE else {
             throw DatabaseError.queryFailed(

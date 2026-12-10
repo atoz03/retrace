@@ -9,10 +9,40 @@ import XCTest
 final class MemoryLedgerPendingWriteBoundTests: XCTestCase {
 
     private let tagPrefix = "test.memoryLedger.pendingWriteBound"
+    private var ledgerWasEnabled = false
+
+    override func setUp() async throws {
+        try await super.setUp()
+        // The ledger records nothing unless diagnostics turn it on; these tests exercise its write queue.
+        ledgerWasEnabled = MemoryLedger.isEnabled
+        MemoryLedger.isEnabled = true
+    }
 
     override func tearDown() async throws {
         await MemoryLedger.flushPendingUpdates()
+        MemoryLedger.isEnabled = ledgerWasEnabled
         try await super.tearDown()
+    }
+
+    func testDisabledLedgerQueuesNothingAndRecordsNothing() async {
+        await MemoryLedger.flushPendingUpdates()
+        let tag = "\(tagPrefix).disabled"
+        MemoryLedger.isEnabled = false
+        for index in 0..<1_000 {
+            MemoryLedger.set(tag: tag, bytes: Int64(index), function: "test.memoryLedger", kind: "telemetry")
+        }
+        await MemoryLedger.setOrdered(tag: tag, bytes: 4_096, function: "test.memoryLedger", kind: "telemetry")
+        MemoryLedger.emitSummary(reason: "test.disabled", force: true)
+        let epoch = await MemoryLedger.beginResidualEpoch(ownerFunction: "test.memoryLedger")
+        let claim = await MemoryLedger.claimCurrentUnattributed(epoch: epoch)
+        await MemoryLedger.endResidualEpoch(epoch)
+        XCTAssertEqual(MemoryLedger.pendingWriteDiagnostics.depth, 0, "A disabled ledger must not queue writes.")
+        XCTAssertEqual(claim.bytes, 0)
+        XCTAssertEqual(claim.target, MemoryLedger.ResidualClaimTarget.none)
+
+        MemoryLedger.isEnabled = true
+        let snapshot = await MemoryLedger.snapshot(waitForPendingUpdates: true)
+        XCTAssertFalse(snapshot.components.contains { $0.tag == tag })
     }
 
     func testSaturatedQueueBackpressuresRemovalsWithoutLosingCleanup() async {

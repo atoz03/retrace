@@ -7,27 +7,27 @@ A local-first screen recording and search application for macOS, inspired by Rew
 
 ## What is Retrace?
 
-Retrace is an open source alternative to Rewind AI that gives you photographic memory of everything you've seen on your screen. It continuously captures screenshots (every 2 seconds by default), extracts text using OCR, and stores everything in a searchable database—entirely on your Mac with no cloud dependencies.
+Retrace is an open source alternative to Rewind AI that gives you photographic memory of everything you've seen on your screen. It captures the screen when something changes (switching apps or windows, clicking, pausing after typing or scrolling, copying) plus an occasional heartbeat, reads the text from the accessibility tree or with OCR, and stores everything in a searchable database—entirely on your Mac with no cloud dependencies.
 
 ## Current Status
 
 ### ✅ What's Working
 
-- **Continuous screen capture** with configurable intervals (every 2 seconds default)
-- **OCR text extraction** using Apple's Vision framework
+- **Event-driven screen capture** on app, window and title changes, clicks, typing pauses, scrolling and clipboard changes, with an adaptive heartbeat; a fixed interval is still available
+- **Text extraction** from the accessibility tree where it matches the screen, otherwise OCR using Apple's Vision framework (Simplified Chinese and English by default; Chinese, Japanese and Korean words are searchable without spaces)
 - **Full-text search** with advanced filters (app, date, exclusions)
 - **Timeline viewer** - Scrub through your screen history frame-by-frame
 - **Dashboard analytics** - Visualize app usage, screen time, and activity patterns (stored locally on-device, not sent to third-party/developer analytics services)
 - **Rewind AI import** - Seamless, resumable background import of existing Rewind data
-- **Settings panel** - Comprehensive controls for capture, storage, privacy, and shortcuts
+- **Settings panel** - Capture (on activity or a fixed interval, triggers, heartbeat, 1x or Retina 2x), storage (library drive, storage mode, pixel retention, storage limit with an estimate), OCR languages, privacy, AI agents and shortcuts
 - **Global hotkeys** - Quick access (Cmd+Shift+T for timeline, Cmd+Shift+D for dashboard)
-- **HEVC video encoding** - Working but not yet optimized for efficiency
+- **Hybrid storage** - Each kept frame is saved as a HEIC still at one pixel per point and read by OCR at once; while the Mac is idle on power, stills older than six hours are compacted into HEVC video. Pixels expire after 30 days while their text stays searchable, within a 10 GB storage cap by default
 - **Search highlighting** - Visual highlighting of search results in frames
 - **Privacy controls** - Exclude apps and private browsing windows
+- **AI agent access** (off by default) - `retrace mcp` serves your history to MCP clients such as Claude Code over stdio, and `retrace sql` runs read-only SELECTs over curated views; no network server
 
 ### 🚧 Coming Soon
 
-- **Optimized storage** - Improving HEVC compression efficiency
 - **Audio recording and transcription** - Whisper.cpp integration ready but disabled
 - **Advanced keyboard shortcuts** - More customizable shortcuts
 - **Decrypt and backup Rewind database** - Export your Rewind data
@@ -43,7 +43,7 @@ Frame Deduplication
     ↓
 Split into two paths:
     ├─ OCR Path: Vision OCR → Text Extraction → SQLite Database
-    └─ Video Path: HEVC Encoding → .mp4 segments
+    └─ Pixel Path: HEIC still per frame → idle compaction into HEVC segments
     ↓
 Full-Text Search (FTS5) → Timeline/Dashboard UI
 ```
@@ -51,7 +51,7 @@ Full-Text Search (FTS5) → Timeline/Dashboard UI
 Retrace is built with a modular architecture:
 
 - **Database** - SQLite + FTS5 for metadata and full-text search
-- **Storage** - HEVC video encoding for screen recordings
+- **Storage** - HEIC stills and HEVC video for screen recordings
 - **Capture** - Screen capture using CGWindowListCapture API
 - **Processing** - OCR text extraction using Apple's Vision framework
 - **Search** - Query parsing, FTS5 ranking, and result snippets
@@ -235,19 +235,19 @@ _Roadmap for future releases to be determined based on user feedback and priorit
 
 **Current Metrics:**
 
-- **Capture Rate**: Every 2 seconds (configurable: 1-60 seconds)
+- **Capture Rate**: On screen events, at most once a second, plus a heartbeat every 10 s while you are active (60 s otherwise, paused when idle, locked or asleep); a fixed interval of 1-60 seconds is still configurable
 - **OCR Speed**: ~200-500ms per frame on Apple Silicon
 - **Search Speed**: <100ms for typical queries
 
-**Storage (Work in Progress):**
+**Storage:**
 
-- **Current**: ~50-70GB/month (HEVC working but not optimized)
-- **Target**: ~15-20GB/month with optimized compression
+- **Per frame** (1440x900 screen at one pixel per point, measured): about 104 KB as a HEIC still, about 30 KB once compacted into HEVC at 6 Mbps, with at least 98% of the screen text still readable by OCR in both
+- **Bounded**: pixels older than 30 days are removed (their text is kept) and the library stays under a 10 GB cap by default
 
 ## Known Limitations
 
 - **macOS 13.0+ and Apple Silicon only** - Intel Macs not supported
-- **Storage not yet efficient** - Currently 4-5x less efficient than Rewind AI (~50-70GB/month vs ~15GB/month). HEVC encoding is working but not optimized
+- **Compaction needs idle time on power** - Stills are compacted only while the Mac is idle on AC power; on battery alone they stay HEIC until pixel retention or the storage cap removes them
 - **No audio capture** - Audio recording and transcription infrastructure exists but is currently disabled
 
 See [GitHub Issues](https://github.com/haseab/retrace/issues) for known bugs and feature requests.
@@ -363,6 +363,36 @@ need an app refresh or restart. Config/help metrics are buffered (up to 128 even
 and saved to daily metrics when the app or a database command next initializes;
 command metrics exclude queries, URLs, and setting values.
 
+### AI agents: `retrace mcp` and `retrace sql`
+
+Both are off until you turn on **Allow AI agents** in Settings → Advanced (or run
+`retrace config set cli.enabled true` and `retrace config set agents.enabled true`).
+The card shows the command that registers the server with Claude Code, for example:
+
+```bash
+claude mcp add retrace -- /Applications/Retrace.app/Contents/MacOS/RetraceCLI mcp
+```
+
+`retrace mcp` speaks MCP (JSON-RPC 2.0) on stdin and stdout; there is no HTTP server.
+Its read-only tools are `search`, `frames_around`, `frame_text` (text with its source and
+regions), `frame_image` (a JPEG exported by the running app, only once the frame's OCR and
+redaction are final), `usage` and `sql`. Hidden segments and frames being deleted are not
+served, and redacted text stays blank. If the library is on an external drive that is not
+connected, the tools answer `storage_unavailable` until it is back; a running session keeps the
+library open, so end it (and quit Retrace) before ejecting that drive.
+
+`retrace sql "<SELECT>"` (add `--csv` for CSV) runs one read-only statement over three views:
+`agent_frames` (one row per frame: time, app, window title, URL, capture trigger, media kind,
+text source and status), `agent_text` (the frames' indexed text) and `agent_apps` (per-app
+segments, frames and active time). Base tables, image paths, writes, PRAGMA and ATTACH are
+refused; queries stop after 2 seconds and results after 1,000 rows or 4 MiB.
+
+```bash
+retrace sql "SELECT appName, count(*) AS frames FROM agent_frames WHERE createdAt >= '2026-12-01' GROUP BY appName ORDER BY frames DESC LIMIT 10"
+```
+
+Agent requests are counted (counts only, no queries or results) in the local daily metrics.
+
 ### Optional local relevance reranking
 
 An optional Ettin 68M cross-encoder reranks the first twenty hybrid results in
@@ -403,9 +433,10 @@ pauses for memory pressure, heat, or unavailable recording storage.
 Release preparation must freeze a standalone reranker with
 `scripts/build_ettin_runtime.py --python <verified-runtime-python>`. This uses the
 pinned inference environment prepared by `scripts/setup_ettin_reranker.py`, installs
-build tools separately, and generates ignored `Search/Reranker/Runtime` resources.
-The release script requires that helper and signs nested runtime code before
-archiving. End users do not install Python. Model weights are downloaded separately
+build tools separately, and generates the ignored `Vendors/ettin-runtime/Runtime`.
+Only full-profile builds (`RETRACE_PROFILE=full`) bundle it; for those the release
+script requires that helper and signs nested runtime code before archiving. The
+default lean profile ships without Smart Search. End users do not install Python. Model weights are downloaded separately
 from the pinned manifest after confirmation. Verify the packaged helper with actual
 Metal inference and verify the signed/notarized app before publishing.
 

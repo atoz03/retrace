@@ -30,6 +30,12 @@ enum WindowOCRPlanner {
         }
     }
 
+    /// The same window measured in the same pixel space, allowing rounding.
+    static func sameWindow(_ a: CGRect, _ b: CGRect, tolerance: CGFloat = 2) -> Bool {
+        abs(a.minX - b.minX) <= tolerance && abs(a.minY - b.minY) <= tolerance
+            && abs(a.maxX - b.maxX) <= tolerance && abs(a.maxY - b.maxY) <= tolerance
+    }
+
     static func visiblePieces(at index: Int, in windows: [CGRect]) -> [CGRect] {
         var pieces = [windows[index]]
         for front in windows.prefix(index) {
@@ -122,9 +128,13 @@ private actor WindowOCRLimiter {
 private struct WindowOCRImage: @unchecked Sendable { let image: CGImage }
 
 extension VisionOCR {
+    /// `skippedWindows` (frame pixels) are windows whose text comes from the saved
+    /// accessibility reference: they get no OCR request, still mask lower windows,
+    /// and contribute no regions to the result or the cache.
     func recognizeWindowRegions(
         frame: CapturedFrame, previousFrame: CapturedFrame?, cache: FullFrameOCRCache,
-        config: ProcessingConfig, pixelRegions: [CGRect], maximumConcurrentRequests: Int = 2
+        config: ProcessingConfig, pixelRegions: [CGRect], maximumConcurrentRequests: Int = 2,
+        skippedWindows: [CGRect] = []
     ) async throws -> RegionOCRResult {
         let start = ContinuousClock.now
         let invalidated = await cache.validateForFrame(width: frame.width, height: frame.height,
@@ -137,13 +147,23 @@ extension VisionOCR {
         let needsBaseline = invalidated || !processed || changes == nil
         let changedTiles = needsBaseline ? allTiles : changes!.changedTiles
         let visible = pixelRegions.indices.map { WindowOCRPlanner.visiblePieces(at: $0, in: pixelRegions) }
+        let skipped = Set(pixelRegions.indices.filter { index in
+            skippedWindows.contains { WindowOCRPlanner.sameWindow($0, pixelRegions[index]) }
+        })
+        // Windows read from accessibility last time have no cached OCR.
+        let previouslySkipped = needsBaseline ? [] : await cache.skippedWindows()
         let dirty = pixelRegions.indices.filter { index in
-            changedTiles.contains { tile in visible[index].contains { $0.intersects(tile.pixelBounds) } }
+            !skipped.contains(index) && (previouslySkipped.contains(index)
+                || changedTiles.contains { tile in visible[index].contains { $0.intersects(tile.pixelBounds) } })
         }
-        let cached = await cache.getCachedRegions()
+        let cached = await cache.getCachedRegions().filter { region in
+            !skipped.contains { WindowOCRPlanner.owns(region.bounds, at: $0, in: pixelRegions) }
+        }
+        await cache.setSkippedWindows(skipped)
         if dirty.isEmpty {
             // Also remember an empty result: blank or fully excluded frames need no repeated OCR.
             if needsBaseline { await cache.setFullFrameResults(regions: [], tileGrid: allTiles) }
+            else if !skipped.isEmpty { await cache.setFullFrameResults(regions: cached, tileGrid: allTiles) }
             return RegionOCRResult(regions: needsBaseline ? [] : cached,
                 stats: RegionOCRStats(tilesOCRed: 0, tilesCached: allTiles.count, totalTiles: allTiles.count,
                     changeDetectionTimeMs: changes?.detectionTimeMs ?? 0, ocrTimeMs: 0, mergeTimeMs: 0))
@@ -174,7 +194,7 @@ extension VisionOCR {
         try Task.checkCancellation()
         // Replace whole affected rectangles. Removed text must never linger in the cache.
         var merged: [TextRegion] = []
-        for index in pixelRegions.indices {
+        for index in pixelRegions.indices where !skipped.contains(index) {
             merged += fresh[index] ?? cached.filter { WindowOCRPlanner.owns($0.bounds, at: index, in: pixelRegions) }
         }
         await cache.setFullFrameResults(regions: merged, tileGrid: allTiles)
@@ -220,7 +240,7 @@ extension VisionOCR {
                             count: 1, unit: "crops", function: "processing.ocr.window", kind: "crop-pixels")
                         let request = VNRecognizeTextRequest()
                         request.recognitionLevel = Self.recognitionLevel(for: config)
-                        request.recognitionLanguages = self.recognitionLanguages
+                        request.applyRecognitionLanguages(self.recognitionLanguages)
                         request.usesLanguageCorrection = Self.fullFrameRecognitionRequestConfig().usesLanguageCorrection
                         request.preferBackgroundProcessing = config.preferBackgroundProcessing
                         do { try VNImageRequestHandler(cgImage: crop, options: [:]).perform([request]) }

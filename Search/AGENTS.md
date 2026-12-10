@@ -30,7 +30,7 @@ Search/
 │                                    # pauses in Low Power Mode and under thermal pressure, history and screenshots
 │                                    # only on AC power; screenshots only once a frame's pixels are final, retried
 │                                    # until then
-├── Reranker/                     # Resource: ettin_helper.py and pinned identity.json
+├── Reranker/                     # Resource: pinned identity.json (all profiles) and ettin_helper.py (full profile)
 ├── VectorSearchTODO/              # Earlier Nomic-based prototype, superseded by Semantic/ (excluded from build)
 │   ├── Embedding/
 │   ├── VectorStore/
@@ -342,7 +342,7 @@ Semantic search finds frames by meaning. It is optional and off by default: the 
 
 - The model is EmbeddingGemma 2 (8-bit GGUF), run on llama.cpp by `RetraceEmbeddingHelper` (`Sources/RetraceEmbeddingHelper/`), a separate process. The Search module does not link llama.cpp.
 - `EmbeddingHelperClient` starts the helper on the first request, sends one JSON line per request on stdin and reads one JSON line back, and stops the helper when it has had no request for its idle timeout (120 seconds by default). A helper that dies, hangs past its timeout, or replies with something unusable makes the call throw; it is killed and the next call starts a fresh one. Writes to a dead helper fail with an error (the pipe is set not to raise SIGPIPE).
-- `EmbeddingHelperClient.locateHelper()` looks beside the running executable and in the app bundle's `Contents/Helpers` and `Contents/Library/Helpers`. In a build without the helper it returns nil; Settings then disables the switches and says to run `scripts/build_llama_embedding.sh`.
+- `EmbeddingHelperClient.locateHelper()` looks beside the running executable and in the app bundle's `Contents/Helpers` and `Contents/Library/Helpers`, then in the Smart Search plugin pack (`SmartSearchPlugin`, `<storage root>/plugins/SmartSearch`), where only an executable signed by the running app's team counts. In a build without the helper (the lean profile, or full without llama.cpp) it returns nil; Settings then disables the switches and says to run `scripts/build_llama_embedding.sh`.
 - Text and screenshots use separate clients (created in `App/ServiceContainer.swift`). The client for screenshots also loads the image encoder and has a 60-second idle timeout, so it only runs while there are screenshots to embed.
 
 **Vectors**
@@ -465,7 +465,7 @@ idle unloading. `setup_ettin_reranker.py` registers a separate pinned Python/mod
 runtime; no recording database or embeddings are modified. The opt-in
 `RETRACE_ETTIN_LIVE_CONFIG` test compares real local scores with a saved benchmark.
 
-Smarter Search preparation observes shared OCR power choices and DispatchSource memory pressure. The optional generated Reranker/Runtime helper is frozen by scripts/build_ettin_runtime.py; it is ignored, must be included in release resources and signed with the app. Its assets are checksum-pinned in Reranker/identity.json.
+Smarter Search preparation observes shared OCR power choices and DispatchSource memory pressure. The optional generated runtime is frozen by scripts/build_ettin_runtime.py into the ignored Vendors/ettin-runtime/Runtime; full-profile builds bundle it as Runtime/ in the Search resources and sign it with the app, lean builds leave it out. `EttinReranker.bundledRuntimeURL` checks the bundle, then the Smart Search plugin pack (same-team signature required). Its assets are checksum-pinned in Reranker/identity.json, which every profile bundles.
 
 OCR power-setting changes wake the existing SemanticIndexer loop immediately, interrupting only its idle wait and preserving any batch in flight. The idle timer remains a fallback for external power and resource changes.
 
@@ -478,3 +478,7 @@ EttinRerankerTests includes an opt-in bundled-runtime cold/warm scoring check us
 Run bundled-runtime integration tests only against a stable signed package, never concurrently with signing that package. UI refinement covers the helper startup and scoring deadlines; initial retrieval remains separate.
 
 BooleanSearchQuery treats separate terms as AND and uppercase unquoted OR as union; AND binds more tightly. Quoted operators stay literal and exclusions apply globally. QueryParser preserves validated token order in ParsedQuery.rawQuery. Semantic query prompts omit operator tokens.
+
+### CJK queries
+
+`SearchManager.buildScopedFTSQuery` searches the `cjk` shadow column alongside `text` and `otherText`. A term or quoted phrase containing CJK becomes a bigram phrase (`CJKSearchText.queryParts`: "性能优化" → "性能 能优 优化", a single character as a prefix), so it matches the run anywhere in a line and only with its characters adjacent and in order. Latin terms keep their prefix form; on rows without CJK their matches and bm25 ranks are unchanged. Exclusions with CJK exclude through the same bigram phrase. Real-SQLite coverage is in `Database/Tests/CJKSearchIndexTests.swift`.

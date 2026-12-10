@@ -1560,7 +1560,9 @@ public actor DataAdapter {
                 v.path,
                 v.frameRate,
                 v.width,
-                v.height
+                v.height,
+                sf.mediaKind,
+                sf.stillPath
             FROM ranked_secondary rs
             LEFT JOIN frame sf ON sf.id = rs.secondary_frame_id
             LEFT JOIN video v ON v.id = sf.videoId
@@ -1581,7 +1583,10 @@ public actor DataAdapter {
             guard secondaryDisplayID != 0 else { continue }
 
             let videoInfo: FrameVideoInfo?
-            if sqlite3_column_type(statement, 3) != SQLITE_NULL {
+            let mediaKind = FrameMediaKind(storedValue: Self.getTextOrNil(statement, 7))
+            if mediaKind == .still, let stillPath = Self.getTextOrNil(statement, 8) {
+                videoInfo = FrameVideoInfo.still(relativePath: stillPath, storageRoot: config.storageRoot)
+            } else if mediaKind == .video, sqlite3_column_type(statement, 3) != SQLITE_NULL {
                 let frameIndex = Int(sqlite3_column_int(statement, 2))
                 let relativePath = String(cString: sqlite3_column_text(statement, 3))
                 let frameRate = sqlite3_column_double(statement, 4)
@@ -1711,14 +1716,15 @@ public actor DataAdapter {
     /// The semantic side runs alongside the keyword search and is given a deadline: keyword results are never
     /// held back by more than `semanticDeadline` (longer only when there are none to show).
     /// Optional text reranking adds its bounded helper request after retrieval.
-    public func search(query: SearchQuery, rerank: Bool = true) async throws -> SearchResults {
+    /// `recordsMetrics: false` (AI agent sessions, which batch their own counts) writes no per-search metric rows.
+    public func search(query: SearchQuery, rerank: Bool = true, recordsMetrics: Bool = true) async throws -> SearchResults {
         if let meaning = query.semanticRankQuery {
-            return try await semanticallyOrderedKeywordSearch(query: query, meaning: meaning)
+            return try await semanticallyOrderedKeywordSearch(query: query, meaning: meaning, recordsMetrics: recordsMetrics)
         }
         let results = try await hybridSearch(query: query)
         guard rerank else { return results }
         let began = Date()
-        let ranked = await rerankHybridResults(results.results, query: query)
+        let ranked = await rerankHybridResults(results.results, query: query, recordsMetrics: recordsMetrics)
         return SearchResults(query: results.query, results: ranked,
                              searchTimeMs: results.searchTimeMs + Int(Date().timeIntervalSince(began) * 1000),
                              nextCursor: results.nextCursor)
@@ -1744,7 +1750,11 @@ public actor DataAdapter {
 
     /// FTS determines membership across every page and source. Meaning only determines order.
     /// Recomputing on pagination deliberately revalidates current FTS eligibility and vector revisions.
-    private func semanticallyOrderedKeywordSearch(query: SearchQuery, meaning: String) async throws -> SearchResults {
+    private func semanticallyOrderedKeywordSearch(
+        query: SearchQuery,
+        meaning: String,
+        recordsMetrics: Bool = true
+    ) async throws -> SearchResults {
         guard query.retrievalMode == .fts, query.mode == .relevant,
               !meaning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw SearchError.invalidQuery(reason: "Semantic ranking requires FTS retrieval, relevance order, and a nonempty meaning query.")
@@ -1759,7 +1769,9 @@ public actor DataAdapter {
             Log.recordLatency("search.semantic.rank_fts_ms", valueMs: Double(ms), category: .search,
                               summaryEvery: 10, warningThresholdMs: 1000)
             let metadata = "{\"outcome\":\"\(Task.isCancelled ? "cancelled" : outcome)\",\"candidates\":\(candidateCount),\"scored\":\(scoredCount),\"ms\":\(ms)}"
-            Task { [database] in try? await database.recordMetricEvent(metricType: .searchSemanticRanking, metadata: metadata) }
+            if recordsMetrics {
+                Task { [database] in try? await database.recordMetricEvent(metricType: .searchSemanticRanking, metadata: metadata) }
+            }
         }
         var candidates: [SearchResult] = []
         var seen: Set<String> = []
@@ -1942,7 +1954,11 @@ public actor DataAdapter {
 
     /// Only the first relevance page is reranked. Date order, pagination, membership,
     /// filters and the tail remain retrieval's responsibility. Raw scores never filter.
-    private func rerankHybridResults(_ results: [SearchResult], query: SearchQuery) async -> [SearchResult] {
+    private func rerankHybridResults(
+        _ results: [SearchResult],
+        query: SearchQuery,
+        recordsMetrics: Bool = true
+    ) async -> [SearchResult] {
         let skipReason: String?
         if Task.isCancelled { skipReason = "cancelled_before_scoring" }
         else if !textRerankIsEnabled() { skipReason = "disabled" }
@@ -1953,7 +1969,7 @@ public actor DataAdapter {
         else { skipReason = nil }
         if let skipReason {
             recordRerankOutcome(stage: "scoring", outcome: "skipped", reason: skipReason,
-                candidates: min(results.count, TextRerankSettings.candidateLimit))
+                candidates: min(results.count, TextRerankSettings.candidateLimit), recordsMetrics: recordsMetrics)
             return results
         }
         guard let textReranker else { return results }
@@ -1964,7 +1980,8 @@ public actor DataAdapter {
             let ms = Int(Date().timeIntervalSince(began) * 1000)
             Log.recordLatency("search.ettin.rerank_ms", valueMs: Double(ms), category: .app,
                               summaryEvery: 10, warningThresholdMs: 4000)
-            recordRerankOutcome(stage: "scoring", outcome: outcome, candidates: head.count, ms: ms)
+            recordRerankOutcome(stage: "scoring", outcome: outcome, candidates: head.count, ms: ms,
+                                recordsMetrics: recordsMetrics)
         }
         do {
             // Read the current indexed OCR, not the highlighted/truncated search snippet.
@@ -2009,13 +2026,14 @@ public actor DataAdapter {
     }
 
     private func recordRerankOutcome(stage: String, outcome: String, reason: String? = nil,
-                                     candidates: Int, ms: Int = 0) {
+                                     candidates: Int, ms: Int = 0, recordsMetrics: Bool = true) {
         var payload: [String: Any] = ["model": "ettin-68m", "stage": stage,
             "outcome": outcome, "candidates": candidates, "ms": ms]
         if let reason { payload["reason"] = reason }
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let metadata = String(data: data, encoding: .utf8) else { return }
         Log.info("[Search] Ettin \(stage): \(outcome), reason=\(reason ?? "none"), candidates=\(candidates), ms=\(ms)", category: .search)
+        guard recordsMetrics else { return }
         Task { [database] in
             try? await database.recordMetricEvent(metricType: .semanticSearchRerank, metadata: metadata)
         }
@@ -2509,11 +2527,12 @@ public actor DataAdapter {
         return "\(tableAlias).displayID, \(tableAlias).isFocused"
     }
 
+    /// Display and media columns of a frame subquery that `videoInfoProjection` reads back through its alias.
     private static func subqueryDisplayColumnProjection(config: DatabaseConfig) -> String {
         if config.source == .rewind {
-            return "0 AS displayID, 1 AS isFocused"
+            return "0 AS displayID, 1 AS isFocused, 'video' AS mediaKind, NULL AS stillPath"
         }
-        return "displayID, isFocused"
+        return "displayID, isFocused, mediaKind, stillPath"
     }
 
     /// Appends display-focused predicates and returns true when query should short-circuit to empty.
@@ -2623,13 +2642,14 @@ public actor DataAdapter {
         videoAlias: String
     ) -> String {
         if source == .rewind {
-            return "\(videoAlias).path, \(videoAlias).frameRate, \(videoAlias).width, \(videoAlias).height, 0 as videoProcessingState, NULL as videoFileSize, NULL as videoFrameCount, NULL as videoReencodedAt, 0 AS displayID, 1 AS isFocused"
+            return "\(videoAlias).path, \(videoAlias).frameRate, \(videoAlias).width, \(videoAlias).height, 0 as videoProcessingState, NULL as videoFileSize, NULL as videoFrameCount, NULL as videoReencodedAt, 0 AS displayID, 1 AS isFocused, 'video' AS mediaKind, NULL AS stillPath"
         }
 
         return """
             \(videoAlias).path, \(videoAlias).frameRate, \(videoAlias).width, \(videoAlias).height,
             \(videoAlias).processingState as videoProcessingState, \(videoAlias).fileSize as videoFileSize, \(videoAlias).frameCount as videoFrameCount,
-            (SELECT MAX(fr.rewrittenAt) FROM frame fr WHERE fr.videoId = \(frameAlias).videoId) as videoReencodedAt, \(frameAlias).displayID, \(frameAlias).isFocused
+            (SELECT MAX(fr.rewrittenAt) FROM frame fr WHERE fr.videoId = \(frameAlias).videoId) as videoReencodedAt, \(frameAlias).displayID, \(frameAlias).isFocused,
+            \(frameAlias).mediaKind, \(frameAlias).stillPath
             """
     }
 
@@ -3710,8 +3730,9 @@ public actor DataAdapter {
             isRewindDatabase: config.source == .rewind
         ).map { " AND \($0)" } ?? ""
 
+        let mediaColumns = config.source == .rewind ? "'video', NULL" : "f.mediaKind, f.stillPath"
         let sql = """
-            SELECT v.id, v.path, v.width, v.height, v.frameRate, f.videoFrameIndex
+            SELECT v.id, v.path, v.width, v.height, v.frameRate, f.videoFrameIndex, \(mediaColumns)
             FROM frame f
             LEFT JOIN video v ON f.videoId = v.id
             WHERE f.createdAt = ?
@@ -3725,6 +3746,15 @@ public actor DataAdapter {
         config.bindDate(timestamp, to: statement, at: 1)
 
         guard try SQLiteReadStep.next(statement) == SQLITE_ROW else { return nil }
+
+        switch FrameMediaKind(storedValue: Self.getTextOrNil(statement, 6)) {
+        case .still:
+            return Self.getTextOrNil(statement, 7).map { FrameVideoInfo.still(relativePath: $0, storageRoot: config.storageRoot) }
+        case .none:
+            return nil
+        case .video:
+            break
+        }
 
         guard let relativePath = Self.getTextOrNil(statement, 1) else { return nil }
 
@@ -4140,10 +4170,12 @@ public actor DataAdapter {
     ) throws -> SearchResults {
         let startTime = Date()
         let ftsQueryComponents = try parseFTSQueryComponents(query.text)
-        let ftsQuery = scopeToSearchableTextColumns(ftsQueryComponents)
+        let ftsQuery = scopeToSearchableTextColumns(ftsQueryComponents, source: source)
         let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         let redactionReasonColumn = source == .rewind ? "NULL as redaction_reason" : "f.redactionReason as redaction_reason"
         let captureTriggerColumn = source == .rewind ? "NULL as capture_trigger" : "f.capture_trigger as capture_trigger"
+        // Still-backed frames have no video row; their pixels are the still file.
+        let videoPathColumn = source == .rewind ? "v.path AS video_path" : "COALESCE(v.path, f.stillPath) AS video_path"
         let normalizedOffset = max(0, query.offset)
         let rankCursor = decodeRelevantCursor(sourceCursor)
         let rawBatchLimit = max(query.limit, Self.searchAllRawBatchSize)
@@ -4335,7 +4367,7 @@ public actor DataAdapter {
                     f.segmentId AS segment_id,
                     f.videoId AS video_id,
                     f.videoFrameIndex AS frame_index,
-                    v.path AS video_path,
+                    \(videoPathColumn),
                     v.frameRate AS video_frame_rate,
                     \(redactionReasonColumn),
                     \(captureTriggerColumn),
@@ -4797,11 +4829,27 @@ row.withSemanticScore(match.score, relevanceScore: max(match.score, 0) / (1 + ma
     ) throws -> Set<Int64> {
         guard !frameIDs.isEmpty else { return [] }
         let boolean = try BooleanSearchQuery(query.text)
+        // CJK words have no spaces to split on; like the bigram column they match as
+        // substrings anywhere in the frame's text. Other words keep the word rules.
         let required = boolean.groups.map { group in
-            group.map { token in
-                (words: keywordWords(in: token.sanitizedText),
-                 prefix: token.kind == .term && !shouldUseExactMatch(token.sanitizedText))
+            var latin: [(words: [String], prefix: Bool)] = []
+            var cjk: [String] = []
+            for token in group {
+                let text = token.sanitizedText
+                guard CJKSearchText.containsCJK(text) else {
+                    latin.append((words: keywordWords(in: text),
+                                  prefix: token.kind == .term && !shouldUseExactMatch(text)))
+                    continue
+                }
+                for word in text.split(whereSeparator: \.isWhitespace).map(String.init) {
+                    if CJKSearchText.containsCJK(word) {
+                        cjk.append(word.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil))
+                    } else {
+                        latin.append((words: keywordWords(in: word), prefix: false))
+                    }
+                }
             }
+            return (latin: latin, cjk: cjk)
         }
         guard !required.isEmpty else { return [] }
 
@@ -4821,12 +4869,19 @@ row.withSemanticScore(match.score, relevanceScore: max(match.score, 0) / (1 + ma
 
         var found = Set<Int64>()
         while sqlite3_step(statement) == SQLITE_ROW {
-            let columns = [1, 2].map { column in
-                keywordWords(in: sqlite3_column_text(statement, Int32(column)).map { String(cString: $0) } ?? "")
+            let texts = [1, 2].map { column in
+                sqlite3_column_text(statement, Int32(column)).map { String(cString: $0) } ?? ""
             }
-            let matches = columns.contains { words in
-                !words.isEmpty && required.contains { group in
-                    group.allSatisfy { contains(words, $0.words, lastIsPrefix: $0.prefix) }
+            let columns = texts.map(keywordWords(in:))
+            let needsFoldedText = required.contains { !$0.cjk.isEmpty }
+            let foldedText = needsFoldedText
+                ? texts.joined(separator: "\n").folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+                : ""
+            let matches = required.contains { group in
+                guard group.cjk.allSatisfy({ foldedText.contains($0) }) else { return false }
+                guard !group.latin.isEmpty else { return true }
+                return columns.contains { words in
+                    !words.isEmpty && group.latin.allSatisfy { contains(words, $0.words, lastIsPrefix: $0.prefix) }
                 }
             }
             if matches { found.insert(sqlite3_column_int64(statement, 0)) }
@@ -4977,13 +5032,17 @@ row.withSemanticScore(match.score, relevanceScore: max(match.score, 0) / (1 + ma
         // exact words or phrases, so each check is one small lookup.
         let excludeTerms = queryTokenizer.tokenize(query.text).compactMap { token -> String? in
             switch token.kind {
-            case .excludedTerm, .excludedPhrase: return "\"\(token.sanitizedText)\""
+            case .excludedTerm, .excludedPhrase:
+                if CJKSearchText.containsCJK(token.sanitizedText) {
+                    return BooleanSearchQuery.scopedExclusionFTSQuery(for: token, cjkColumn: CJKSearchText.columnName)
+                }
+                let quoted = "\"\(token.sanitizedText)\""
+                return "(text:(\(quoted)) OR otherText:(\(quoted)))"
             default: return nil
             }
         }
         if !excludeTerms.isEmpty {
             let exclusionQuery = excludeTerms
-                .map { "(text:(\($0)) OR otherText:(\($0)))" }
                 .joined(separator: " OR ")
             whereConditions.append("""
                 NOT EXISTS (
@@ -4997,6 +5056,7 @@ row.withSemanticScore(match.score, relevanceScore: max(match.score, 0) / (1 + ma
             bindValues.append(exclusionQuery)
         }
 
+        let videoPathColumn = config.source == .rewind ? "v.path" : "COALESCE(v.path, f.stillPath)"
         let sql = """
             SELECT
                 f.id,
@@ -5004,7 +5064,7 @@ row.withSemanticScore(match.score, relevanceScore: max(match.score, 0) / (1 + ma
                 f.segmentId,
                 f.videoId,
                 f.videoFrameIndex,
-                v.path,
+                \(videoPathColumn),
                 v.frameRate,
                 f.redactionReason,
                 f.capture_trigger,
@@ -5082,10 +5142,12 @@ row.withSemanticScore(match.score, relevanceScore: max(match.score, 0) / (1 + ma
     ) throws -> SearchResults {
         let startTime = Date()
         let ftsQueryComponents = try parseFTSQueryComponents(query.text)
-        let ftsQuery = scopeToSearchableTextColumns(ftsQueryComponents)
+        let ftsQuery = scopeToSearchableTextColumns(ftsQueryComponents, source: source)
         let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         let redactionReasonColumn = source == .rewind ? "NULL as redaction_reason" : "f.redactionReason as redaction_reason"
         let captureTriggerColumn = source == .rewind ? "NULL as capture_trigger" : "f.capture_trigger as capture_trigger"
+        // Still-backed frames have no video row; their pixels are the still file.
+        let videoPathColumn = source == .rewind ? "v.path AS video_path" : "COALESCE(v.path, f.stillPath) AS video_path"
         let normalizedOffset = max(0, query.offset)
 
         // Build WHERE conditions for outer query
@@ -5326,7 +5388,7 @@ row.withSemanticScore(match.score, relevanceScore: max(match.score, 0) / (1 + ma
                         f.segmentId AS segment_id,
                         f.videoId AS video_id,
                         f.videoFrameIndex AS frame_index,
-                        v.path AS video_path,
+                        \(videoPathColumn),
                         v.frameRate AS video_frame_rate,
                         \(redactionReasonColumn),
                         \(captureTriggerColumn),
@@ -5358,7 +5420,7 @@ row.withSemanticScore(match.score, relevanceScore: max(match.score, 0) / (1 + ma
                         f.segmentId AS segment_id,
                         f.videoId AS video_id,
                         f.videoFrameIndex AS frame_index,
-                        v.path AS video_path,
+                        \(videoPathColumn),
                         v.frameRate AS video_frame_rate,
                         \(redactionReasonColumn),
                         \(captureTriggerColumn),
@@ -5403,7 +5465,7 @@ row.withSemanticScore(match.score, relevanceScore: max(match.score, 0) / (1 + ma
                         f.segmentId AS segment_id,
                         f.videoId AS video_id,
                         f.videoFrameIndex AS frame_index,
-                        v.path AS video_path,
+                        \(videoPathColumn),
                         v.frameRate AS video_frame_rate,
                         \(redactionReasonColumn),
                         \(captureTriggerColumn),
@@ -5681,6 +5743,7 @@ row.withSemanticScore(match.score, relevanceScore: max(match.score, 0) / (1 + ma
     private struct FTSQueryComponents {
         let includeParts: [String]
         let excludeTerms: [String]
+        let boolean: BooleanSearchQuery
     }
 
     private static func parseFTSQueryComponents(_ text: String) throws -> FTSQueryComponents {
@@ -5688,19 +5751,26 @@ row.withSemanticScore(match.score, relevanceScore: max(match.score, 0) / (1 + ma
         let include = boolean.includeFTSQuery(formatTerm: formatUnquotedTerm)
         return FTSQueryComponents(
             includeParts: include.isEmpty ? [] : [include],
-            excludeTerms: boolean.exclusions.map { "\"\($0.sanitizedText)\"" }
+            excludeTerms: boolean.exclusions.map { "\"\($0.sanitizedText)\"" },
+            boolean: boolean
         )
     }
 
     /// Restrict FTS MATCH to content columns only (exclude window title metadata).
-    private static func scopeToSearchableTextColumns(_ components: FTSQueryComponents) -> String {
+    /// Native libraries also match CJK runs through the `cjk` bigram column
+    /// (see `CJKSearchText`); imported Rewind databases have no such column.
+    private static func scopeToSearchableTextColumns(_ components: FTSQueryComponents, source: FrameSource) -> String {
         guard !components.includeParts.isEmpty else {
             return "\"__retrace_no_match__\""
         }
 
-        let includeClause = components.includeParts.joined(separator: " ")
-        var parts = ["((text:(\(includeClause))) OR (otherText:(\(includeClause))))"]
-        for excludedTerm in components.excludeTerms {
+        let cjkColumn = source == .rewind ? nil : CJKSearchText.columnName
+        var parts = [components.boolean.scopedIncludeFTSQuery(formatTerm: formatUnquotedTerm, cjkColumn: cjkColumn)]
+        for (token, excludedTerm) in zip(components.boolean.exclusions, components.excludeTerms) {
+            if cjkColumn != nil, CJKSearchText.containsCJK(token.sanitizedText) {
+                parts.append("NOT \(BooleanSearchQuery.scopedExclusionFTSQuery(for: token, cjkColumn: cjkColumn))")
+                continue
+            }
             parts.append("NOT text:(\(excludedTerm))")
             parts.append("NOT otherText:(\(excludedTerm))")
         }
@@ -6374,6 +6444,11 @@ row.withSemanticScore(match.score, relevanceScore: max(match.score, 0) / (1 + ma
         let displayID = UInt32(sqlite3_column_int(statement, 23))
         let isFocused = sqlite3_column_int(statement, 24) != 0
 
+        // Columns 25-26: where the pixels live (Rewind rows are always video).
+        let hasMediaColumns = sqlite3_column_count(statement) > 26
+        let mediaKind = FrameMediaKind(storedValue: hasMediaColumns ? Self.getTextOrNil(statement, 25) : nil)
+        let stillPath = hasMediaColumns ? Self.getTextOrNil(statement, 26) : nil
+
         let metadata = FrameMetadata(
             appBundleID: bundleID.isEmpty ? nil : bundleID,
             appName: bundleID.components(separatedBy: ".").last,
@@ -6394,11 +6469,18 @@ row.withSemanticScore(match.score, relevanceScore: max(match.score, 0) / (1 + ma
             frameIndexInSegment: videoFrameIndex,
             encodedAt: encodedAt,
             metadata: metadata,
-            source: config.source
+            source: config.source,
+            mediaKind: mediaKind,
+            stillPath: stillPath
         )
 
         let videoInfo: FrameVideoInfo?
-        if let relativePath = videoPath, let rate = frameRate, let w = width, let h = height {
+        if mediaKind == .still {
+            // A still's pixels are its HEIC file; nil until the file is written.
+            videoInfo = stillPath.map { FrameVideoInfo.still(relativePath: $0, storageRoot: config.storageRoot) }
+        } else if mediaKind == .none {
+            videoInfo = nil
+        } else if let relativePath = videoPath, let rate = frameRate, let w = width, let h = height {
             let fullPath = "\(config.storageRoot)/\(relativePath)"
             videoInfo = FrameVideoInfo(
                 videoPath: fullPath,

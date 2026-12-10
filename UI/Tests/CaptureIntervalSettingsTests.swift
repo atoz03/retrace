@@ -10,9 +10,22 @@ final class CaptureIntervalSettingsTests: XCTestCase {
         return defaults
     }
 
-    func testMouseClickCaptureDefaultsToDisabledUntilPermissionGranted() {
-        XCTAssertFalse(SettingsDefaults.captureOnMouseClick)
-        XCTAssertFalse(CaptureConfig().captureOnMouseClick)
+    func testMouseClickCaptureDefaultsToEnabled() {
+        // Inactive until Input Monitoring is granted; the monitor never prompts on its own.
+        XCTAssertTrue(SettingsDefaults.captureOnMouseClick)
+        XCTAssertTrue(CaptureConfig().captureOnMouseClick)
+    }
+
+    func testStoredPreferencesKeepLegacyIntervalsOnTheTimer() {
+        XCTAssertEqual(CaptureSchedulingMode.resolved(storedMode: nil, captureIntervalSeconds: nil), .eventDriven)
+        XCTAssertEqual(CaptureSchedulingMode.resolved(storedMode: nil, captureIntervalSeconds: 2.0), .eventDriven)
+        XCTAssertEqual(CaptureSchedulingMode.resolved(storedMode: nil, captureIntervalSeconds: 5.0), .timer)
+        XCTAssertEqual(CaptureSchedulingMode.resolved(storedMode: nil, captureIntervalSeconds: 0), .timer)
+        XCTAssertEqual(CaptureSchedulingMode.resolved(storedMode: "event", captureIntervalSeconds: 5.0), .eventDriven)
+        XCTAssertEqual(CaptureSchedulingMode.resolved(storedMode: "timer", captureIntervalSeconds: 2.0), .timer)
+        XCTAssertEqual(Resolution.capturePreference("Original"), .original)
+        XCTAssertEqual(Resolution.capturePreference("1080p"), .hd1080)
+        XCTAssertEqual(Resolution.capturePreference(nil), .original)
     }
 
     func testPauseReminderDelayUsesDefaultWhenUnset() {
@@ -139,119 +152,140 @@ final class CaptureIntervalSettingsTests: XCTestCase {
         )
     }
 
-    func testCaptureStorageEstimateReflectsShortRetentionIncludingOneMonth() {
-        let cases: [(Int, String)] = [
-            (3, "Estimated: ~0.8 to 1.3 GB retained"),
-            (7, "Estimated: ~1.9 to 3.0 GB retained"),
-            (30, "Estimated: ~8.0 to 13.0 GB retained"),
-            (0, "Estimated: ~8.0 to 13.0 GB per month"),
-            (60, "Estimated: ~8.0 to 13.0 GB per month"),
-        ]
-        for (days, expected) in cases {
-            XCTAssertEqual(
-                SettingsView.captureStorageEstimateText(
-                    videoQuality: 0.5,
-                    captureIntervalSeconds: 2,
-                    captureOnWindowChange: false,
-                    captureOnMouseClick: false,
-                    deduplicationThreshold: 0.9985,
-                    retentionDays: days
-                ),
-                expected
-            )
+    // MARK: - Storage estimate (event-trigger rates x measured StorageMode bytes per frame)
+
+    private typealias EstimateInput = SettingsView.CaptureStorageEstimateInput
+
+    private func estimateText(_ configure: (inout EstimateInput) -> Void = { _ in }) -> String {
+        var input = EstimateInput()
+        configure(&input)
+        return SettingsView.captureStorageEstimateText(input)
+    }
+
+    private func estimateRange(_ configure: (inout EstimateInput) -> Void = { _ in }) -> SettingsView.StorageEstimateRange {
+        var input = EstimateInput()
+        configure(&input)
+        return SettingsView.captureStorageEstimateRange(input)
+    }
+
+    private func keptFrames(_ configure: (inout EstimateInput) -> Void = { _ in }) -> (low: Double, high: Double) {
+        var input = EstimateInput()
+        configure(&input)
+        return SettingsView.keptFramesPerActiveHour(input)
+    }
+
+    func testStorageEstimateDefaultsToHybridEventDrivenLibraryAfterThirtyDays() {
+        // 125-495 kept frames an active hour, 8 active hours a day: 30 KB compacted pixels for 30 days, the last six
+        // hours as 104 KB HEIC stills, 4 KB of text per frame.
+        XCTAssertEqual(estimateText(), "Estimated: ~1.1 to 4.3 GB after 30 days")
+    }
+
+    func testStorageEstimateUsesMeasuredBytesPerStorageMode() {
+        XCTAssertEqual(StorageMode.hybrid.estimatedPixelBytesPerFrame, 30_000)
+        XCTAssertEqual(StorageMode.leanVideo.estimatedPixelBytesPerFrame, 30_000)
+        XCTAssertEqual(StorageMode.eventStills.estimatedPixelBytesPerFrame, 104_000)
+        XCTAssertEqual(StorageMode.textOnly.estimatedPixelBytesPerFrame, 0)
+
+        XCTAssertEqual(estimateText { $0.storageMode = .textOnly }, "Estimated: ~0.1 to 0.5 GB after 30 days")
+        XCTAssertEqual(estimateText { $0.storageMode = .leanVideo }, "Estimated: ~1.0 to 4.0 GB after 30 days")
+        XCTAssertEqual(
+            estimateText { $0.storageMode = .eventStills },
+            "Estimated: ~3.2 to 10.0 GB after 30 days (storage limit)"
+        )
+        XCTAssertEqual(
+            estimateText {
+                $0.storageMode = .eventStills
+                $0.maxStorageGB = 0
+            },
+            "Estimated: ~3.2 to 12.8 GB after 30 days"
+        )
+
+        let uncapped: [StorageMode: Double] = Dictionary(uniqueKeysWithValues: StorageMode.allCases.map { mode in
+            (mode, estimateRange {
+                $0.storageMode = mode
+                $0.maxStorageGB = 0
+            }.midpointGB)
+        })
+        XCTAssertLessThan(uncapped[.textOnly]!, uncapped[.leanVideo]!)
+        XCTAssertLessThan(uncapped[.leanVideo]!, uncapped[.hybrid]!)
+        XCTAssertLessThan(uncapped[.hybrid]!, uncapped[.eventStills]!)
+    }
+
+    func testStorageEstimateCountsEnabledEventTriggers() {
+        let all = keptFrames()
+        XCTAssertEqual(all.low, 125, accuracy: 0.001)
+        XCTAssertEqual(all.high, 495, accuracy: 0.001)
+
+        let withoutInputSettles = keptFrames {
+            $0.captureOnTypingPause = false
+            $0.captureOnScrollSettle = false
+            $0.captureOnClipboardChange = false
         }
+        XCTAssertEqual(withoutInputSettles.low, 88, accuracy: 0.001)
+        XCTAssertEqual(withoutInputSettles.high, 330, accuracy: 0.001)
+
+        let slowHeartbeat = keptFrames { $0.heartbeatSeconds = 60 }
+        XCTAssertEqual(slowHeartbeat.low, 110, accuracy: 0.001)
+        XCTAssertEqual(slowHeartbeat.high, 420, accuracy: 0.001)
+
+        // Out-of-range heartbeats are clamped like the capture pipeline does (5...120 s).
+        let clampedHeartbeat = keptFrames { $0.heartbeatSeconds = 1 }
+        XCTAssertEqual(clampedHeartbeat.low, 107 + 720 * 0.05, accuracy: 0.001)
     }
 
-    func testCaptureStorageEstimateRangeTracksRetentionForDeltaIndicator() {
-        let range = SettingsView.captureStorageEstimateRange(
-            videoQuality: 0.5,
-            captureIntervalSeconds: 2,
-            captureOnWindowChange: false,
-            captureOnMouseClick: false,
-            deduplicationThreshold: 0.9985,
-            retentionDays: 3
-        )
-        XCTAssertEqual(range.lowGB, 0.8, accuracy: 0.001)
-        XCTAssertEqual(range.highGB, 1.3, accuracy: 0.001)
-    }
-
-    func testCaptureStorageEstimateUsesFiftyPercentAsDefaultTimerOnlyBaseline() {
+    func testStorageEstimateUsesFixedIntervalInTimerMode() {
+        let timer = keptFrames {
+            $0.schedulingMode = .timer
+            $0.captureIntervalSeconds = 2
+        }
+        XCTAssertEqual(timer.low, 430, accuracy: 0.001)
+        XCTAssertEqual(timer.high, 960, accuracy: 0.001)
         XCTAssertEqual(
-            SettingsView.captureStorageEstimateText(
-                videoQuality: 0.5,
-                captureIntervalSeconds: 2,
-                captureOnWindowChange: false,
-                captureOnMouseClick: false,
-                deduplicationThreshold: 0.9985
-            ),
-            "Estimated: ~8.0 to 13.0 GB per month"
+            estimateText {
+                $0.schedulingMode = .timer
+                $0.captureIntervalSeconds = 2
+            },
+            "Estimated: ~3.7 to 8.3 GB after 30 days"
+        )
+
+        // Timer mode ignores the event-only triggers; with no interval only window changes and clicks remain.
+        let noInterval = keptFrames {
+            $0.schedulingMode = .timer
+            $0.captureIntervalSeconds = 0
+        }
+        XCTAssertEqual(noInterval.low, 70, accuracy: 0.001)
+        XCTAssertEqual(noInterval.high, 240, accuracy: 0.001)
+    }
+
+    func testStorageEstimateFollowsPixelAndTextRetention() {
+        XCTAssertEqual(estimateText { $0.pixelRetentionDays = 7 }, "Estimated: ~0.4 to 1.5 GB after 30 days")
+        // Pixels never outlive the text.
+        XCTAssertEqual(estimateText { $0.textRetentionDays = 3 }, "Estimated: ~0.2 to 0.6 GB after 30 days")
+        // 0 keeps pixels as long as the text: the full 30 days here.
+        XCTAssertEqual(
+            estimateRange { $0.pixelRetentionDays = 0 },
+            estimateRange { $0.pixelRetentionDays = 30 }
         )
     }
 
-    func testCaptureStorageEstimateUsesObservedHundredPercentBitrateAsMultiplierOverFiftyPercent() {
-        XCTAssertEqual(
-            SettingsView.captureStorageEstimateText(
-                videoQuality: 1.0,
-                captureIntervalSeconds: 2,
-                captureOnWindowChange: false,
-                captureOnMouseClick: false,
-                deduplicationThreshold: 0.9985
-            ),
-            "Estimated: ~61.1 to 99.3 GB per month"
-        )
-    }
+    func testStorageEstimateScalesWithDensityDeduplicationAndMouseMovement() {
+        let baseline = estimateRange { $0.maxStorageGB = 0 }
+        XCTAssertGreaterThan(estimateRange {
+            $0.maxStorageGB = 0
+            $0.pixelDensity = .native
+        }.midpointGB, baseline.midpointGB * 2)
+        XCTAssertGreaterThan(estimateRange {
+            $0.maxStorageGB = 0
+            $0.deduplicationThreshold = 1.0
+        }.midpointGB, baseline.midpointGB)
+        XCTAssertLessThan(estimateRange {
+            $0.maxStorageGB = 0
+            $0.deduplicationThreshold = 0.98
+        }.midpointGB, baseline.midpointGB)
 
-    func testCaptureStorageEstimateUsesObservedSeventyPercentBitrateAsMultiplierOverFiftyPercent() {
-        XCTAssertEqual(
-            SettingsView.captureStorageEstimateText(
-                videoQuality: 0.7,
-                captureIntervalSeconds: 2,
-                captureOnWindowChange: false,
-                captureOnMouseClick: false,
-                deduplicationThreshold: 0.9985
-            ),
-            "Estimated: ~10.5 to 17.1 GB per month"
-        )
-    }
-
-    func testCaptureStorageEstimateUsesHundredPercentSimilarityAsKeepEveryFrameMultiplier() {
-        XCTAssertEqual(
-            SettingsView.captureStorageEstimateText(
-                videoQuality: 0.5,
-                captureIntervalSeconds: 2,
-                captureOnWindowChange: false,
-                captureOnMouseClick: false,
-                deduplicationThreshold: 1.0
-            ),
-            "Estimated: ~11.5 to 18.7 GB per month"
-        )
-    }
-
-    func testCaptureStorageEstimateUsesNinetyNinePointNinetyFiveSimilarityAnchor() {
-        XCTAssertEqual(
-            SettingsView.captureStorageEstimateText(
-                videoQuality: 0.5,
-                captureIntervalSeconds: 2,
-                captureOnWindowChange: false,
-                captureOnMouseClick: false,
-                deduplicationThreshold: 0.9995
-            ),
-            "Estimated: ~10.5 to 17.0 GB per month"
-        )
-    }
-
-    func testCaptureStorageEstimateAppliesMouseMovementMultiplierWhenEnabled() {
-        XCTAssertEqual(
-            SettingsView.captureStorageEstimateText(
-                videoQuality: 0.5,
-                captureIntervalSeconds: 2,
-                captureOnWindowChange: false,
-                captureOnMouseClick: false,
-                deduplicationThreshold: 0.9985,
-                keepFramesOnMouseMovement: true
-            ),
-            "Estimated: ~9.2 to 14.9 GB per month"
-        )
+        let moving = keptFrames { $0.keepFramesOnMouseMovement = true }
+        XCTAssertEqual(moving.low, 125 * 1.15, accuracy: 0.001)
+        XCTAssertEqual(moving.high, 495 * 1.15, accuracy: 0.001)
     }
 
     func testCaptureMousePositionDirectlyControlsStorageMultiplier() {
@@ -264,22 +298,8 @@ final class CaptureIntervalSettingsTests: XCTestCase {
     }
 
     func testStorageEstimateDeltaDirectionTracksIncreaseAndDecrease() {
-        let baseline = SettingsView.captureStorageEstimateRange(
-            videoQuality: 0.5,
-            captureIntervalSeconds: 2,
-            captureOnWindowChange: false,
-            captureOnMouseClick: false,
-            deduplicationThreshold: 0.9985,
-            keepFramesOnMouseMovement: false
-        )
-        let increased = SettingsView.captureStorageEstimateRange(
-            videoQuality: 0.5,
-            captureIntervalSeconds: 2,
-            captureOnWindowChange: false,
-            captureOnMouseClick: false,
-            deduplicationThreshold: 0.9985,
-            keepFramesOnMouseMovement: true
-        )
+        let baseline = estimateRange()
+        let increased = estimateRange { $0.keepFramesOnMouseMovement = true }
 
         XCTAssertEqual(
             SettingsView.storageEstimateDeltaDirection(previous: baseline, current: increased),
@@ -296,96 +316,6 @@ final class CaptureIntervalSettingsTests: XCTestCase {
 
     func testDeduplicationThresholdSliderUsesFiveBasisPointPercentSteps() {
         XCTAssertEqual(SettingsView.deduplicationThresholdSliderStep, 0.0005, accuracy: 0.000_000_1)
-    }
-
-    func testEventDrivenCaptureStorageHeuristicUsesObservedWindowChangeAndClickShares() {
-        let windowChangeOnly = SettingsView.eventDrivenCaptureStorageHeuristicGB(
-            captureOnWindowChange: true,
-            captureOnMouseClick: false
-        )
-        XCTAssertEqual(windowChangeOnly.lowGB, 0.9613437527, accuracy: 0.0001)
-        XCTAssertEqual(windowChangeOnly.highGB, 4.6865507944, accuracy: 0.0001)
-
-        let mouseClickOnly = SettingsView.eventDrivenCaptureStorageHeuristicGB(
-            captureOnWindowChange: false,
-            captureOnMouseClick: true
-        )
-        XCTAssertEqual(mouseClickOnly.lowGB, 1.7053229140, accuracy: 0.0001)
-        XCTAssertEqual(mouseClickOnly.highGB, 6.5, accuracy: 0.0001)
-    }
-
-    func testCaptureStorageEstimateIncludesEventDrivenHeuristicsWhenIntervalIsOff() {
-        XCTAssertEqual(
-            SettingsView.captureStorageEstimateText(
-                videoQuality: 0.5,
-                captureIntervalSeconds: 0,
-                captureOnWindowChange: true,
-                captureOnMouseClick: true,
-                deduplicationThreshold: 0.9985
-            ),
-            "Estimated: ~2.7 to 11.2 GB per month"
-        )
-    }
-
-    func testCaptureStorageEstimateAddsEventDrivenHeuristicsOnTopOfTimerEstimate() {
-        XCTAssertEqual(
-            SettingsView.captureStorageEstimateText(
-                videoQuality: 0.5,
-                captureIntervalSeconds: 2,
-                captureOnWindowChange: true,
-                captureOnMouseClick: true,
-                deduplicationThreshold: 0.9985
-            ),
-            "Estimated: ~10.7 to 24.2 GB per month"
-        )
-    }
-
-    func testCaptureStorageEstimateTreatsFortyPercentAsLegacyLowerBitrateTier() {
-        XCTAssertEqual(
-            SettingsView.captureStorageEstimateText(
-                videoQuality: 0.4,
-                captureIntervalSeconds: 2,
-                captureOnWindowChange: true,
-                captureOnMouseClick: true,
-                deduplicationThreshold: 0.9985
-            ),
-            "Estimated: ~9.0 to 20.5 GB per month"
-        )
-    }
-
-    func testCaptureStorageEstimateClampsOutOfRangeVideoQuality() {
-        XCTAssertEqual(
-            SettingsView.captureStorageEstimateText(
-                videoQuality: -5,
-                captureIntervalSeconds: 2,
-                captureOnWindowChange: false,
-                captureOnMouseClick: false,
-                deduplicationThreshold: 0.9985
-            ),
-            SettingsView.captureStorageEstimateText(
-                videoQuality: 0,
-                captureIntervalSeconds: 2,
-                captureOnWindowChange: false,
-                captureOnMouseClick: false,
-                deduplicationThreshold: 0.9985
-            )
-        )
-        XCTAssertEqual(
-            SettingsView.captureStorageEstimateText(
-                videoQuality: 5,
-                captureIntervalSeconds: 2,
-                captureOnWindowChange: false,
-                captureOnMouseClick: false,
-                deduplicationThreshold: 0.9985
-            ),
-            SettingsView.captureStorageEstimateText(
-                videoQuality: 1,
-                captureIntervalSeconds: 2,
-                captureOnWindowChange: false,
-                captureOnMouseClick: false,
-                deduplicationThreshold: 0.9985
-            )
-        )
     }
 
     func testUsesDefaultShortcutReturnsTrueForMatchingDefaultShortcut() {

@@ -28,10 +28,11 @@ enum FTSQueries {
         chromeText: String?,
         windowTitle: String?
     ) throws -> Int64 {
-        // Insert into FTS table - auto-indexes and populates searchRanking_content shadow table
+        // Insert into FTS table - auto-indexes and populates searchRanking_content shadow table.
+        // `cjk` holds bigrams of unspaced CJK runs (NULL without CJK); see CJKSearchText.
         let sql = """
-            INSERT INTO searchRanking (text, otherText, title)
-            VALUES (?, ?, ?);
+            INSERT INTO searchRanking (text, otherText, title, cjk)
+            VALUES (?, ?, ?, ?);
             """
 
         var statement: OpaquePointer?
@@ -54,6 +55,7 @@ enum FTSQueries {
         sqlite3_bind_text(statement, 1, mainText, -1, SQLITE_TRANSIENT)
         bindTextOrNull(statement, 2, chromeText)
         bindTextOrNull(statement, 3, windowTitle)
+        bindTextOrNull(statement, 4, CJKSearchIndexQueries.shadowText(mainText: mainText, otherText: chromeText))
 
         guard sqlite3_step(statement) == SQLITE_DONE else {
             let errorMessage = String(cString: sqlite3_errmsg(db))

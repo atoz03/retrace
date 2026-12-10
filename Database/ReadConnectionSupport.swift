@@ -122,6 +122,31 @@ public enum SQLiteReadOnlyConnectionFactory {
         }
     }
 
+    /// Read-only connection for agent SQL (`retrace sql`, the MCP `sql` tool). It is keyed like the app's own
+    /// connections; `prepare` runs before `query_only` is switched on so it can create TEMP views, and the caller
+    /// installs its authorizer afterwards. The main database is always opened read-only.
+    public static func makeAgentConnection(
+        databasePath: String,
+        keyData: Data?,
+        prepare: (_ db: OpaquePointer) throws -> Void
+    ) throws -> DatabaseConnection {
+        try makeConnection(databasePath: databasePath) { db, isInMemory in
+            if !isInMemory, let keyData {
+                let keyHex = keyData.map { String(format: "%02hhx", $0) }.joined()
+                try execSQL("PRAGMA key = \"x'\(keyHex)'\";", db: db)
+            }
+            sqlite3_busy_timeout(db, 5_000)
+            try verifyReadableConnection(db)
+            try prepare(db)
+            try execSQL("PRAGMA query_only = ON;", db: db)
+        }
+    }
+
+    /// The Keychain key of the Retrace database when encryption is enabled in Settings, else nil.
+    public static func retraceDatabaseKeyIfEnabled() throws -> Data? {
+        try loadRetraceDatabaseKeyIfEnabled()
+    }
+
     public static func makeRewindConnection(
         databasePath: String,
         password: String,

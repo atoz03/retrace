@@ -176,6 +176,129 @@ public protocol StorageProtocol: Actor {
 
     /// Get storage directory URL
     func getStorageDirectory() -> URL
+
+    // MARK: - Still Frames (frame.mediaKind = 'still')
+
+    /// Writes a kept frame as a HEIC still at `relativePath` (under `stills/`), atomically and durably.
+    /// Returns the file size in bytes.
+    func writeStillFrame(_ frame: CapturedFrame, relativePath: String) async throws -> Int64
+
+    /// Decodes a still frame's pixels with ImageIO.
+    func readStillFrameImage(relativePath: String) async throws -> CGImage
+
+    /// Rewrites a still in place (atomically) with redaction targets burned in: scrambled with `secret`,
+    /// or permanently blacked out for `.permanent` targets.
+    func rewriteStillFrame(relativePath: String, redactions: [SegmentRedactionTarget], secret: String?) async throws
+
+    /// Deletes a still file; returns the bytes freed (0 when it was already gone).
+    func deleteStillFrame(relativePath: String) async throws -> Int64
+}
+
+// MARK: - Still Frame Defaults
+
+/// Still files depend only on the storage root, so every storage shares these implementations. They run off
+/// the storage actor: HEIC encoding and decoding must not hold up video frame reads.
+public extension StorageProtocol {
+    nonisolated func writeStillFrame(_ frame: CapturedFrame, relativePath: String) async throws -> Int64 {
+        let root = await getStorageDirectory()
+        guard AppPaths.isStorageVolumeAvailable(path: root.path) else {
+            throw StorageError.fileWriteFailed(path: relativePath, underlying: "Storage volume unavailable")
+        }
+        let url = try StillFrameCodec.fileURL(relativePath: relativePath, storageRoot: root)
+        let data = try StillFrameCodec.encodeHEIC(
+            bgra: frame.imageData,
+            width: frame.width,
+            height: frame.height,
+            bytesPerRow: frame.bytesPerRow,
+            quality: StorageMode.stillHEICQuality
+        )
+        try StillFrameCodec.writeAtomically(data, to: url)
+        return Int64(data.count)
+    }
+
+    nonisolated func readStillFrameImage(relativePath: String) async throws -> CGImage {
+        let root = await getStorageDirectory()
+        let url = try StillFrameCodec.fileURL(relativePath: relativePath, storageRoot: root)
+        return try StillFrameCodec.decodeImage(at: url)
+    }
+
+    nonisolated func rewriteStillFrame(
+        relativePath: String,
+        redactions: [SegmentRedactionTarget],
+        secret: String?
+    ) async throws {
+        guard !redactions.isEmpty else { return }
+        if redactions.contains(where: { $0.mode == .scramble }), secret == nil {
+            throw StorageError.fileWriteFailed(path: relativePath, underlying: "Missing rewrite secret for redaction targets")
+        }
+        let root = await getStorageDirectory()
+        guard AppPaths.isStorageVolumeAvailable(path: root.path) else {
+            throw StorageError.fileWriteFailed(path: relativePath, underlying: "Storage volume unavailable")
+        }
+        let url = try StillFrameCodec.fileURL(relativePath: relativePath, storageRoot: root)
+        let decoded = try StillFrameCodec.decodeBGRA(at: url)
+        var bgra = decoded.data
+        try StillFrameRedaction.apply(
+            redactions, to: &bgra, width: decoded.width, height: decoded.height, bytesPerRow: decoded.bytesPerRow, secret: secret
+        )
+        let data = try StillFrameCodec.encodeHEIC(
+            bgra: bgra,
+            width: decoded.width,
+            height: decoded.height,
+            bytesPerRow: decoded.bytesPerRow,
+            quality: StorageMode.stillHEICQuality
+        )
+        try StillFrameCodec.writeAtomically(data, to: url)
+    }
+
+    nonisolated func deleteStillFrame(relativePath: String) async throws -> Int64 {
+        let root = await getStorageDirectory()
+        guard AppPaths.isStorageVolumeAvailable(path: root.path) else {
+            throw StorageError.fileWriteFailed(path: relativePath, underlying: "Storage volume unavailable")
+        }
+        let url = try StillFrameCodec.fileURL(relativePath: relativePath, storageRoot: root)
+        let freed = try StillFrameCodec.removeFile(at: url)
+        StillFrameCodec.syncDirectory(url.deletingLastPathComponent())
+        return freed
+    }
+}
+
+/// Burns redaction targets into BGRA pixels, the way segment rewrites do for video frames.
+public enum StillFrameRedaction {
+    public static func apply(
+        _ redactions: [SegmentRedactionTarget],
+        to bgra: inout Data,
+        width: Int,
+        height: Int,
+        bytesPerRow: Int,
+        secret: String?
+    ) throws {
+        for target in redactions {
+            let pixelRect = BGRAImageUtilities.pixelRect(from: target.normalizedRect, imageWidth: width, imageHeight: height)
+            guard pixelRect.width > 0, pixelRect.height > 0,
+                  var patch = BGRAImageUtilities.extractPatch(from: bgra, frameBytesPerRow: bytesPerRow, rect: pixelRect) else {
+                throw StorageError.fileWriteFailed(path: "", underlying: "Invalid redaction rectangle")
+            }
+            if target.mode == .permanent {
+                guard ReversibleOCRScrambler.permanentlyRedactPatchBGRA(
+                    &patch.data, width: patch.width, height: patch.height, bytesPerRow: patch.bytesPerRow
+                ) else {
+                    throw StorageError.fileWriteFailed(path: "", underlying: "Unable to permanently redact region")
+                }
+            } else {
+                ReversibleOCRScrambler.scramblePatchBGRA(
+                    &patch.data,
+                    width: patch.width,
+                    height: patch.height,
+                    bytesPerRow: patch.bytesPerRow,
+                    frameID: target.frameID,
+                    nodeID: target.nodeID,
+                    secret: secret ?? ""
+                )
+            }
+            BGRAImageUtilities.writePatch(patch, into: &bgra, frameBytesPerRow: bytesPerRow, rect: pixelRect)
+        }
+    }
 }
 
 // MARK: - Segment Writer Protocol

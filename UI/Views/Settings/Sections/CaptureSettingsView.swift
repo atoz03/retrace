@@ -61,6 +61,7 @@ extension SettingsView {
 
     var captureSettings: some View {
         VStack(alignment: .leading, spacing: 20) {
+            captureTriggersCard
             captureRateCard
             menuBarIconCard
             compressionCard
@@ -93,12 +94,20 @@ extension SettingsView {
                 }
 
                 CaptureIntervalPicker(selectedInterval: $captureIntervalSeconds)
+                    .disabled(isEventDrivenCapture)
+                    .opacity(isEventDrivenCapture ? 0.5 : 1)
                     .onAppear {
                         syncCaptureTriggerFallbackState()
                     }
                     .onChange(of: captureIntervalSeconds) { newValue in
                         updateCaptureIntervalSetting(to: newValue)
                     }
+
+                if isEventDrivenCapture {
+                    Text("The interval applies only to Fixed interval capture (When to Capture above).")
+                        .font(.retraceCaption2)
+                        .foregroundColor(.retraceSecondary.opacity(0.8))
+                }
 
                 if captureIntervalSeconds != SettingsDefaults.captureIntervalSeconds {
                     HStack {

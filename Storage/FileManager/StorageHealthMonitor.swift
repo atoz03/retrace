@@ -257,33 +257,30 @@ public final class StorageHealthMonitor: @unchecked Sendable {
         volumeObservers.append(didMount)
     }
 
+    // The app's own volume monitor pauses recording or relaunches for these events. Here they are only
+    // announced: once a volume is gone, reaching the database (for example to record a metric from the
+    // critical-error callback) can crash the process, because SQLite maps part of it into memory.
+
     private func handleVolumeWillUnmount(_ notification: Notification) {
         guard let volumeURL = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL,
-              let storagePath = snapshot().storagePath else { return }
-
-        // Check if this volume contains our storage path
-        if storagePath.hasPrefix(volumeURL.path) {
-            handleStorageInaccessible(reason: "Volume ejecting")
-        }
+              let storagePath = snapshot().storagePath,
+              AppPaths.path(storagePath, isWithin: volumeURL.path) else { return }
+        postNotification(.storageInaccessible, object: "Volume ejecting")
     }
 
     private func handleVolumeDidUnmount(_ notification: Notification) {
         guard let volumeURL = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL,
-              let storagePath = snapshot().storagePath else { return }
-
-        if storagePath.hasPrefix(volumeURL.path) {
-            handleStorageInaccessible(reason: "Volume ejected")
-        }
+              let storagePath = snapshot().storagePath,
+              AppPaths.path(storagePath, isWithin: volumeURL.path) else { return }
+        postNotification(.storageInaccessible, object: "Volume ejected")
     }
 
     private func handleVolumeDidMount(_ notification: Notification) {
         guard let volumeURL = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL,
-              let storagePath = snapshot().storagePath else { return }
-
-        if storagePath.hasPrefix(volumeURL.path) {
-            // Post notification so caches can be validated
-            postNotification(.storageVolumeMounted, object: volumeURL)
-        }
+              let storagePath = snapshot().storagePath,
+              AppPaths.path(storagePath, isWithin: volumeURL.path) else { return }
+        // Post notification so caches can be validated
+        postNotification(.storageVolumeMounted, object: volumeURL)
     }
 
     private func handleStorageInaccessible(reason: String) {
@@ -315,7 +312,13 @@ public final class StorageHealthMonitor: @unchecked Sendable {
         let snapshot = snapshot()
         guard snapshot.isMonitoring, let storageURL = snapshot.storageURL else { return }
 
-        // 1. Check path accessibility
+        // 1. Check path accessibility. A folder left where an external volume used to be mounted does not
+        // count: the keep-alive write below would otherwise land on the startup disk.
+        guard AppPaths.isStorageVolumeAvailable(path: storageURL.path) else {
+            postNotification(.storageInaccessible, object: "Volume unmounted")
+            return
+        }
+
         var isDirectory: ObjCBool = false
         let exists = FileManager.default.fileExists(atPath: storageURL.path, isDirectory: &isDirectory)
 

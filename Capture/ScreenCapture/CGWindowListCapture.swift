@@ -641,17 +641,27 @@ public actor CGWindowListCapture {
 
         performance.record(.sourceSnapshots, since: sourceStart)
 
-        // Capture the frame using CGWindowList with filtering
+        // Capture the frame using CGWindowList with filtering. Frames are stored at
+        // one pixel per point unless native density is configured; apps whose
+        // accessibility text cannot replace OCR are captured natively and get a
+        // transient native copy for OCR only.
+        let ocrNeedsNativePixels = config.pixelDensity == .nominal
+            && AccessibilityTextQualityRegistry.shared.requiresOCRText(
+                bundleID: exclusionResult.visibleWindowContext?.appBundleID)
+        let captureNative = config.pixelDensity == .native || ocrNeedsNativePixels
         let screenshotStart = CapturePerformanceFrame.now()
         let captureResult = captureWithFiltering(
             displayID: displayID,
             excludedWindowIDs: excludedIDs,
             includedWindowIDs: exclusionResult.includedCaptureWindowIDs,
-            forceMasking: !exclusionResult.redactedWindowIDs.isEmpty
+            forceMasking: !exclusionResult.redactedWindowIDs.isEmpty,
+            nominalResolution: !captureNative
         )
         performance.record(.screenshot, since: screenshotStart)
         guard let captureResult else {
             Log.warning("[CGWindowListCapture] Failed to capture CGImage for displayID=\(displayID), excludedCount=\(excludedIDs.count)", category: .capture)
+            // A revoked Screen Recording permission shows up here first; check it now rather than at the next poll.
+            PermissionMonitor.shared.requestCheck()
             return nil
         }
         let screenshotTime = Date()
@@ -697,11 +707,16 @@ public actor CGWindowListCapture {
         // AX must never recover content deliberately masked out.
         let accessibilityStart = CapturePerformanceFrame.now()
         let axContext = exclusionResult.visibleWindowContext
+        // Element bounds follow the stored frame, which may be smaller than the capture.
+        let storedScale = Self.storedImageScale(
+            capturedWidth: captureResult.image.width, capturedHeight: captureResult.image.height,
+            displayBounds: CGDisplayBounds(displayID), config: config)
         let axSnapshot = axContext.map { !excludedIDs.contains($0.windowID) && !exclusionResult.redactedWindowIDs.contains($0.windowID) } == true
             ? AccessibilitySnapshotCollector.collect(
                 pid: axContext?.ownerPID, windowID: axContext?.windowID, windowBounds: axContext?.windowBounds,
                 displayBounds: CGDisplayBounds(displayID), width: captureResult.image.width,
-                height: captureResult.image.height, capturedAt: screenshotTime, capturedImage: captureResult.image)
+                height: captureResult.image.height, capturedAt: screenshotTime, capturedImage: captureResult.image,
+                outputScale: storedScale, bundleID: axContext?.appBundleID)
             : nil
         performance.record(.accessibilitySnapshot, since: accessibilityStart)
         var cgImage = captureResult.image
@@ -761,6 +776,20 @@ public actor CGWindowListCapture {
         ) else { return nil }
         cgImage = privacyImage
 
+        // Derive the stored frame from the privacy-filtered capture. The native
+        // copy is kept for OCR only when this app's text has to come from OCR.
+        var ocrImage: CGImage?
+        if storedScale < 0.999 {
+            let resizeStart = CapturePerformanceFrame.now()
+            guard let stored = Self.resizedImage(cgImage, scale: storedScale) else {
+                Log.warning("[CGWindowListCapture] Dropping frame because resizing to the stored density failed", category: .capture)
+                return nil
+            }
+            performance.record(.resize, since: resizeStart)
+            if ocrNeedsNativePixels { ocrImage = cgImage }
+            cgImage = stored
+        }
+
         // Get display info and captured image dimensions
         let width = cgImage.width
         let height = cgImage.height
@@ -780,11 +809,58 @@ public actor CGWindowListCapture {
                 displayID: UInt32(displayID),
                 ocrRegions: ocrRegions
             ),
-            accessibilitySnapshot: axSnapshot
+            accessibilitySnapshot: axSnapshot,
+            ocrImage: ocrImage,
+            windowID: visibleWindowContext?.windowID
         )
 
         completed = true
         return frame
+    }
+
+    /// Scale from the captured image to the stored frame: one pixel per point for
+    /// nominal density, then the configured maximum resolution.
+    static func storedImageScale(capturedWidth: Int, capturedHeight: Int, displayBounds: CGRect,
+                                 config: CaptureConfig) -> CGFloat {
+        guard capturedWidth > 0, capturedHeight > 0 else { return 1 }
+        var scale: CGFloat = 1
+        if config.pixelDensity == .nominal, displayBounds.width > 0,
+           CGFloat(capturedWidth) > displayBounds.width * 1.05 {
+            scale = displayBounds.width / CGFloat(capturedWidth)
+        }
+        let width = Int((CGFloat(capturedWidth) * scale).rounded())
+        let height = Int((CGFloat(capturedHeight) * scale).rounded())
+        let cap = CGFloat(config.maxResolution.downscaleFactor(width: width, height: height))
+        return min(1, scale * cap)
+    }
+
+    /// High-quality resample into a BGRA bitmap; even dimensions keep HEVC happy.
+    static func resizedImage(_ image: CGImage, scale: CGFloat) -> CGImage? {
+        guard scale > 0, scale < 1 else { return image }
+        var width = max(2, Int((CGFloat(image.width) * scale).rounded()))
+        var height = max(2, Int((CGFloat(image.height) * scale).rounded()))
+        width -= width % 2
+        height -= height % 2
+        guard let colorSpace = image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+              ) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
+    }
+
+    /// One pixel per point. Falls back to native pixels (resized by the caller)
+    /// when the nominal capture is unavailable.
+    static func captureDisplayImage(_ displayID: CGDirectDisplayID, nominalResolution: Bool) -> CGImage? {
+        if nominalResolution,
+           let image = CGWindowListCreateImage(CGDisplayBounds(displayID), .optionOnScreenOnly,
+                                               kCGNullWindowID, [.nominalResolution]) {
+            return image
+        }
+        return CGDisplayCreateImage(displayID)
     }
 
     /// Compute which window IDs should be excluded based on current config
@@ -1944,14 +2020,20 @@ public actor CGWindowListCapture {
         excludedWindowIDs: Set<CGWindowID>,
         includedWindowIDs: [CGWindowID],
         forceMasking: Bool,
+        nominalResolution: Bool = false,
         copyOnScreenWindows: @Sendable () -> [[String: Any]]? = {
             CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
         },
-        captureArray: @Sendable (CGRect, CFArray) -> CGImage? = { bounds, windows in
-            CGImage(windowListFromArrayScreenBounds: bounds, windowArray: windows, imageOption: [.bestResolution])
-        },
-        captureDisplay: @Sendable (CGDirectDisplayID) -> CGImage? = { CGDisplayCreateImage($0) }
+        captureArray: (@Sendable (CGRect, CFArray) -> CGImage?)? = nil,
+        captureDisplay: (@Sendable (CGDirectDisplayID) -> CGImage?)? = nil
     ) -> FilteredCaptureResult? {
+        let imageOption: CGWindowImageOption = nominalResolution ? [.nominalResolution] : [.bestResolution]
+        let captureArray: @Sendable (CGRect, CFArray) -> CGImage? = captureArray ?? { bounds, windows in
+            CGImage(windowListFromArrayScreenBounds: bounds, windowArray: windows, imageOption: imageOption)
+        }
+        let captureDisplay: @Sendable (CGDirectDisplayID) -> CGImage? = captureDisplay ?? { displayID in
+            Self.captureDisplayImage(displayID, nominalResolution: nominalResolution)
+        }
         if excludedWindowIDs.isEmpty {
             guard let image = captureDisplay(displayID) else { return nil }
             return FilteredCaptureResult(image: image, visibleExcludedWindowIDs: [])

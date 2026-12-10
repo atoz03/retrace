@@ -19,8 +19,13 @@ struct PIPThumbnailView: View {
         ZStack {
             Button(action: triggerPrimaryAction) {
                 ZStack(alignment: .bottomLeading) {
-                    // Video frame content
-                    if let videoInfo = videoInfo {
+                    // Frame content: a still file, or a video frame
+                    if let videoInfo = videoInfo, videoInfo.isStillBacked {
+                        StillFrameImageView(videoInfo: videoInfo, contentMode: .fill)
+                            .aspectRatio(16/10, contentMode: .fill)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .clipped()
+                    } else if let videoInfo = videoInfo {
                         SimpleVideoFrameView(
                             videoInfo: videoInfo,
                             debugContext: nil,

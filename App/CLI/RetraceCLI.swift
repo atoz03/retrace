@@ -1,4 +1,6 @@
+import Database
 import Foundation
+import Shared
 
 public enum RetraceCLI {
     public static func run(arguments: [String]) async -> Int32 {
@@ -256,6 +258,25 @@ public enum RetraceCLI {
                         result: output
                     )
                 )
+            case .sql(let request):
+                // Read-only agent SQL: no AppCoordinator, only a read-only connection.
+                let output = try RetraceAgentSQL.runCommand(request)
+                switch request.format {
+                case .json:
+                    try write(CLICommandEnvelope(command: command.name, result: output))
+                case .csv:
+                    FileHandle.standardOutput.write(Data(Self.csv(output).utf8))
+                    if let truncation = output.truncation {
+                        FileHandle.standardError.write(Data(
+                            "retrace sql: output truncated after \(output.rowCount) rows (\(truncation))\n".utf8
+                        ))
+                    }
+                }
+            case .mcp:
+                let defaults = UserDefaults(suiteName: AppPaths.settingsSuiteName) ?? .standard
+                try AgentAccess.require(defaults: defaults)
+                let server = RetraceMCPServer(service: service, defaults: defaults)
+                await server.serveStandardIO()
             }
 
             await service.shutdown()
@@ -277,6 +298,16 @@ public enum RetraceCLI {
             )
             return 1
         }
+    }
+
+    static func csv(_ output: CLISQLOutput) -> String {
+        AgentSQLResult(
+            columns: output.columns,
+            rows: output.rows,
+            truncation: output.truncation.flatMap(AgentSQLTruncation.init(rawValue:)),
+            byteCount: output.byteCount,
+            elapsedMilliseconds: output.elapsedMilliseconds
+        ).csv()
     }
 
     private static func write<T: Encodable>(_ value: T, to handle: FileHandle = .standardOutput) throws {

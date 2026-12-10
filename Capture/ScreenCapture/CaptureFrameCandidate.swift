@@ -9,13 +9,24 @@ struct CaptureFrameCandidate: Sendable {
     let timestamp: Date
     let metadata: FrameMetadata
     let accessibilitySnapshot: AccessibilitySnapshot?
+    /// Same privacy-filtered frame at native density, for OCR only (apps whose
+    /// accessibility text cannot replace OCR). Never stored.
+    let ocrImage: CGImage?
+    /// Window the metadata and accessibility reference describe.
+    let windowID: CGWindowID?
+    /// Order-sensitive hash of the saved accessibility text (in memory only).
+    let accessibilityFingerprint: Int?
     private let existingFrame: CapturedFrame?
 
-    init(image: CGImage, timestamp: Date, metadata: FrameMetadata, accessibilitySnapshot: AccessibilitySnapshot? = nil) {
+    init(image: CGImage, timestamp: Date, metadata: FrameMetadata, accessibilitySnapshot: AccessibilitySnapshot? = nil,
+         ocrImage: CGImage? = nil, windowID: CGWindowID? = nil) {
         self.accessibilitySnapshot = accessibilitySnapshot
         self.image = image
         self.timestamp = timestamp
         self.metadata = metadata
+        self.ocrImage = ocrImage
+        self.windowID = windowID
+        self.accessibilityFingerprint = Self.fingerprint(accessibilitySnapshot)
         self.existingFrame = nil
     }
 
@@ -24,10 +35,62 @@ struct CaptureFrameCandidate: Sendable {
         image = nil
         timestamp = frame.timestamp
         metadata = frame.metadata
+        ocrImage = nil
+        windowID = nil
+        accessibilityFingerprint = Self.fingerprint(frame.accessibilitySnapshot)
         existingFrame = frame
     }
 
+    private init(copying other: CaptureFrameCandidate, ocrImage: CGImage?) {
+        image = other.image
+        timestamp = other.timestamp
+        metadata = other.metadata
+        accessibilitySnapshot = other.accessibilitySnapshot
+        self.ocrImage = ocrImage
+        windowID = other.windowID
+        accessibilityFingerprint = other.accessibilityFingerprint
+        existingFrame = other.existingFrame
+    }
+
     var retainedImageBytes: Int64 { image.map { Int64($0.bytesPerRow) * Int64($0.height) } ?? 0 }
+
+    /// The reference kept for the next exact-duplicate check needs no OCR copy.
+    func droppingOCRImage() -> CaptureFrameCandidate {
+        ocrImage == nil ? self : CaptureFrameCandidate(copying: self, ocrImage: nil)
+    }
+
+    /// Same window identity, title, saved accessibility text and exact pixels.
+    func isUnchanged(from reference: CaptureFrameCandidate) -> Bool {
+        windowID == reference.windowID
+            && metadata.appBundleID == reference.metadata.appBundleID
+            && metadata.windowName == reference.metadata.windowName
+            && metadata.redactionReason == reference.metadata.redactionReason
+            && metadata.displayID == reference.metadata.displayID
+            && accessibilityFingerprint == reference.accessibilityFingerprint
+            && hasIdenticalPixels(to: reference)
+    }
+
+    /// BGRA copy of the OCR image, when there is one.
+    func materializeOCRImage() -> CapturedOCRImage? {
+        guard let ocrImage, let data = Self.convertCGImageToBGRAData(ocrImage) else { return nil }
+        return CapturedOCRImage(imageData: data, width: ocrImage.width, height: ocrImage.height,
+                                bytesPerRow: ocrImage.width * 4)
+    }
+
+    private static func fingerprint(_ snapshot: AccessibilitySnapshot?) -> Int? {
+        guard let snapshot else { return nil }
+        var hasher = Hasher()
+        hasher.combine(snapshot.elements.count)
+        hasher.combine(snapshot.truncated)
+        for element in snapshot.elements {
+            hasher.combine(element.text)
+            hasher.combine(element.bounds.minX)
+            hasher.combine(element.bounds.minY)
+            hasher.combine(element.bounds.width)
+            hasher.combine(element.bounds.height)
+        }
+        return hasher.finalize()
+    }
 
     func hasIdenticalPixels(to reference: CaptureFrameCandidate) -> Bool {
         guard let image, let other = reference.image,

@@ -25,6 +25,8 @@ final class QueryBuilderTests: XCTestCase {
 
         let runner = MigrationRunner(db: db!)
         try await runner.runMigrations()
+        // DatabaseManager adds the CJK search column after the numbered migrations.
+        try CJKSearchIndexQueries.ensureSchema(db: db!)
 
         if !Self.hasPrintedSeparator {
             printTestSeparator()

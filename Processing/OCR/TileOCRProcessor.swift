@@ -8,7 +8,7 @@ import Shared
 public final class TileOCRProcessor: Sendable {
     private let recognitionLanguages: [String]
 
-    public init(recognitionLanguages: [String] = ["en-US"]) {
+    public init(recognitionLanguages: [String] = ProcessingConfig.defaultRecognitionLanguages) {
         self.recognitionLanguages = recognitionLanguages
     }
 
@@ -17,7 +17,7 @@ public final class TileOCRProcessor: Sendable {
     private func createTextRequest() -> VNRecognizeTextRequest {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
-        request.recognitionLanguages = recognitionLanguages
+        request.applyRecognitionLanguages(recognitionLanguages)
         request.usesLanguageCorrection = false
         return request
     }

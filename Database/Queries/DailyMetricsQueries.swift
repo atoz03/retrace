@@ -40,6 +40,25 @@ public enum DailyMetricsQueries {
 
         // metadata: JSON {phase: processed, frames: Int, unavailable: Int}; batched once per minute and stop; no captured text or URLs.
         case accessibilityCorrection = "accessibility_correction"
+        // Count-only capture trigger aggregates, batched once per minute and at stop.
+        // metadata: JSON {mode, kept, deduped, heartbeatSuspended, <trigger>: Int ...} with FrameCaptureTrigger raw values.
+        case captureTriggerCounts = "capture_trigger_counts"
+        // Count-only text-source aggregates, batched once per minute and at stop. No text, titles or geometry.
+        // metadata: JSON {frames, accessibilityOnlyFrames, ocrFrames, mixedFrames, qualitySamples,
+        //   imageLoadsSkipped, inMemoryImages, highDensityImages}
+        case textSourceSplit = "text_source_split"
+        // AI agent access (`retrace mcp`, `retrace sql`). Counts only, merged per process and written in batches,
+        // never one row per request; no query text, results or frame IDs.
+        // metadata: JSON {surface: mcp, tool, outcome: ok|error|denied|disabled|unavailable|not_final, count}
+        case agentMCPRequest = "agent_mcp_request"
+        // metadata: JSON {surface: cli|mcp, outcome: ok|truncated|denied|timeout|error|unavailable, count}
+        case agentSQLQuery = "agent_sql_query"
+        // "Allow AI agents" changes and setup actions. metadata: JSON {action: enabled|disabled|copied_mcp_command, source}
+        case agentAccessAction = "agent_access_action"
+        // Settings controls without a dedicated metric (capture mode, density, triggers, heartbeat, pixel
+        // retention, storage cap, OCR languages). metadata: JSON {settingKey, value, source}; values are
+        // enum names, numbers or language codes, never paths or captured content.
+        case settingsValueChanged = "settings_value_changed"
         case timelineOpens = "timeline_opens"
         case searches = "searches"
         case textCopies = "text_copies"
@@ -124,6 +143,8 @@ public enum DailyMetricsQueries {
         case inPageURLCollectionToggle = "in_page_url_collection_toggle"
         case mousePositionCaptureToggle = "mouse_position_capture_toggle"
         case mouseMovementDeduplicationToggle = "mouse_movement_deduplication_toggle"
+        // metadata: JSON {trigger: mouse_click, outcome, count}; outcomes other than
+        // monitor_unavailable are batched once per minute and at stop.
         case mouseClickCapture = "mouse_click_capture"
         case mouseClickCaptureToggle = "mouse_click_capture_toggle"
         case captureIntervalUpdated = "capture_interval_updated"  // metadata: JSON {seconds, mode, source}
@@ -145,7 +166,21 @@ public enum DailyMetricsQueries {
         // rawBytes counts the original pixel bytes, excluding metadata sidecars and ID maps.
         // metadata: JSON {codec, outcome, frameCount, compressedFrameCount, rawBytes, storedBytes, compressionMilliseconds}
         case walCompression = "wal_compression"
-        case recordingRecoveryAction = "recording_recovery_action" // metadata: JSON {action: interrupted|resumed, reason}
+        // metadata: JSON {action: interrupted|resumed|paused|relaunched, reason}. External library drive:
+        // paused/storage_volume_ejecting, resumed/eject_cancelled|storage_volume_mounted, and
+        // relaunched/storage_volume_unmounted (recorded on the next launch, once the drive is back).
+        case recordingRecoveryAction = "recording_recovery_action"
+        // Automatic storage-cap enforcement, recorded only when the library was over its cap. Paths are never included.
+        // metadata: JSON {outcome: purged|insufficient|failed, capGB, usedBytes, purgedVideos, reclaimedBytes}
+        case storageCapEnforcement = "storage_cap_enforcement"
+        // Storage mode changes (hybrid, leanVideo, eventStills, textOnly). metadata: JSON {from, to, source}
+        case storageModeChanged = "storage_mode_changed"
+        // Pixels removed because they passed the pixel retention period; text stays. Counts only, recorded only
+        // when something expired. metadata: JSON {retentionDays, expiredStills, expiredVideos, reclaimedBytes}
+        case pixelRetentionExpired = "pixel_retention_expired"
+        // One idle compaction pass of hot HEIC stills into 1x HEVC video. Counts only.
+        // metadata: JSON {outcome: compacted|skipped|failed, frames, videos, stillBytes, videoBytes, targetBitrate}
+        case stillCompaction = "still_compaction"
         case unexpectedRecordingStopAction = "unexpected_recording_stop_action"  // metadata: JSON {action, reason, ...}
         case storageHealthBannerAction = "storage_health_banner_action"  // metadata: JSON {action, severity, availableGB, shouldStop}
         case crashRecoveryApprovalBannerAction = "crash_recovery_approval_banner_action"  // metadata: JSON {action, status}

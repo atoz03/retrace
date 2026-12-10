@@ -161,15 +161,32 @@ public struct CaptureConfig: Codable, Sendable {
     /// When false (default), only the active/focused display is recorded (current behavior).
     /// When true, one capture instance runs per connected display.
     public let recordAllDisplays: Bool
-    /// Whether to capture shortly after a left mouse click.
-    /// Default is false until the user enables it and grants Input Monitoring permission.
+    /// Whether to capture shortly after a mouse click settles. Typing-pause and
+    /// scroll-settle triggers share the same listen-only input monitor, which
+    /// records event times only. Needs Input Monitoring permission.
     public let captureOnMouseClick: Bool
+
+    /// How capture times are chosen. Event-driven by default; `.timer` keeps the
+    /// legacy fixed `captureIntervalSeconds` schedule.
+    public let schedulingMode: CaptureSchedulingMode
+
+    /// Pixel density of captured frames. `.nominal` (1x) by default.
+    public let pixelDensity: CapturePixelDensity
+
+    /// Event-driven triggers that can be turned off one by one (Settings > Capture). On by default.
+    public let captureOnTypingPause: Bool
+    public let captureOnScrollSettle: Bool
+    public let captureOnClipboardChange: Bool
+
+    /// Heartbeat interval while input is recent, in seconds; nil keeps the scheduler's default (10 s).
+    /// The idle heartbeat (60 s) is never shorter than this.
+    public let heartbeatIntervalSeconds: Double?
 
     public init(
         captureIntervalSeconds: Double = 2.0,
         adaptiveCaptureEnabled: Bool = true,
         deduplicationThreshold: Double = CaptureConfig.defaultDeduplicationThreshold,
-        keepFramesOnMouseMovement: Bool = true,
+        keepFramesOnMouseMovement: Bool = false,
         maxResolution: Resolution = .uhd4K,
         excludedAppBundleIDs: Set<String> = [],
         excludePrivateWindows: Bool = true,
@@ -180,7 +197,13 @@ public struct CaptureConfig: Codable, Sendable {
         idleThresholdSeconds: Double = 120.0,
         captureOnWindowChange: Bool = true,
         recordAllDisplays: Bool = false,
-        captureOnMouseClick: Bool = false
+        captureOnMouseClick: Bool = true,
+        schedulingMode: CaptureSchedulingMode = .eventDriven,
+        pixelDensity: CapturePixelDensity = .nominal,
+        captureOnTypingPause: Bool = true,
+        captureOnScrollSettle: Bool = true,
+        captureOnClipboardChange: Bool = true,
+        heartbeatIntervalSeconds: Double? = nil
     ) {
         self.captureIntervalSeconds = captureIntervalSeconds
         self.adaptiveCaptureEnabled = adaptiveCaptureEnabled
@@ -197,6 +220,12 @@ public struct CaptureConfig: Codable, Sendable {
         self.captureOnWindowChange = captureOnWindowChange
         self.recordAllDisplays = recordAllDisplays
         self.captureOnMouseClick = captureOnMouseClick
+        self.schedulingMode = schedulingMode
+        self.pixelDensity = pixelDensity
+        self.captureOnTypingPause = captureOnTypingPause
+        self.captureOnScrollSettle = captureOnScrollSettle
+        self.captureOnClipboardChange = captureOnClipboardChange
+        self.heartbeatIntervalSeconds = heartbeatIntervalSeconds.flatMap(CaptureTriggerPreferences.clampedHeartbeat)
     }
 
     public func updating(
@@ -214,7 +243,13 @@ public struct CaptureConfig: Codable, Sendable {
         idleThresholdSeconds: Double? = nil,
         captureOnWindowChange: Bool? = nil,
         recordAllDisplays: Bool? = nil,
-        captureOnMouseClick: Bool? = nil
+        captureOnMouseClick: Bool? = nil,
+        schedulingMode: CaptureSchedulingMode? = nil,
+        pixelDensity: CapturePixelDensity? = nil,
+        captureOnTypingPause: Bool? = nil,
+        captureOnScrollSettle: Bool? = nil,
+        captureOnClipboardChange: Bool? = nil,
+        heartbeatIntervalSeconds: Double?? = nil
     ) -> Self {
         Self(
             captureIntervalSeconds: captureIntervalSeconds ?? self.captureIntervalSeconds,
@@ -231,7 +266,13 @@ public struct CaptureConfig: Codable, Sendable {
             idleThresholdSeconds: idleThresholdSeconds ?? self.idleThresholdSeconds,
             captureOnWindowChange: captureOnWindowChange ?? self.captureOnWindowChange,
             recordAllDisplays: recordAllDisplays ?? self.recordAllDisplays,
-            captureOnMouseClick: captureOnMouseClick ?? self.captureOnMouseClick
+            captureOnMouseClick: captureOnMouseClick ?? self.captureOnMouseClick,
+            schedulingMode: schedulingMode ?? self.schedulingMode,
+            pixelDensity: pixelDensity ?? self.pixelDensity,
+            captureOnTypingPause: captureOnTypingPause ?? self.captureOnTypingPause,
+            captureOnScrollSettle: captureOnScrollSettle ?? self.captureOnScrollSettle,
+            captureOnClipboardChange: captureOnClipboardChange ?? self.captureOnClipboardChange,
+            heartbeatIntervalSeconds: heartbeatIntervalSeconds ?? self.heartbeatIntervalSeconds
         )
     }
 
@@ -262,9 +303,166 @@ public struct Resolution: Codable, Sendable, Equatable {
         self.height = height
     }
 
+    public static let hd720 = Resolution(width: 1280, height: 720)
     public static let hd1080 = Resolution(width: 1920, height: 1080)
     public static let qhd1440 = Resolution(width: 2560, height: 1440)
     public static let uhd4K = Resolution(width: 3840, height: 2160)
+    /// No cap: frames keep the size given by the pixel density.
+    public static let original = Resolution(width: Int(Int32.max), height: Int(Int32.max))
+
+    /// Uniform scale (<= 1) that fits `width` x `height` inside this cap,
+    /// comparing long edge to long edge so portrait displays are capped alike.
+    public func downscaleFactor(width: Int, height: Int) -> Double {
+        guard width > 0, height > 0, self.width > 0, self.height > 0 else { return 1 }
+        let longEdge = Double(max(width, height)), shortEdge = Double(min(width, height))
+        let capLong = Double(max(self.width, self.height)), capShort = Double(min(self.width, self.height))
+        return min(1, capLong / longEdge, capShort / shortEdge)
+    }
+}
+
+/// How capture times are chosen.
+public enum CaptureSchedulingMode: String, Codable, Sendable, CaseIterable {
+    /// Capture on app switches, window focus and title changes, settled clicks,
+    /// typing pauses, scroll settles and clipboard changes, plus an adaptive
+    /// heartbeat (10 s while input is recent, 60 s otherwise, suspended when idle).
+    case eventDriven = "event"
+    /// Legacy fixed schedule every `captureIntervalSeconds`, plus enabled event triggers.
+    case timer
+}
+
+extension CaptureSchedulingMode {
+    /// Preference key for an explicit choice: "event" or "timer".
+    public static let preferenceKey = "captureMode"
+    /// The fixed interval that counts as never customized.
+    public static let defaultIntervalSeconds = 2.0
+
+    /// Scheduling from stored preferences. An explicit choice wins. Otherwise a
+    /// customized fixed interval (including 0, no periodic captures) keeps the
+    /// legacy timer, so older settings behave as before; event-driven otherwise.
+    public static func resolved(storedMode: String?, captureIntervalSeconds: Double?) -> CaptureSchedulingMode {
+        if let storedMode, let mode = CaptureSchedulingMode(rawValue: storedMode) { return mode }
+        if let interval = captureIntervalSeconds, abs(interval - defaultIntervalSeconds) > 0.0001 { return .timer }
+        return .eventDriven
+    }
+}
+
+extension CapturePixelDensity {
+    /// Preference key: "nominal" (1x, default) or "native".
+    public static let preferenceKey = "capturePixelDensity"
+}
+
+/// Preference keys for the event-driven triggers and heartbeat that Settings and the CLI can change.
+public enum CaptureTriggerPreferences {
+    public static let typingPauseKey = "captureOnTypingPause"
+    public static let scrollSettleKey = "captureOnScrollSettle"
+    public static let clipboardChangeKey = "captureOnClipboardChange"
+    /// Active heartbeat interval in seconds (event-driven mode). Unset means the default, 10 s.
+    public static let heartbeatSecondsKey = "captureHeartbeatSeconds"
+    public static let defaultHeartbeatSeconds: Double = 10
+    public static let heartbeatRange: ClosedRange<Double> = 5...120
+
+    /// A finite heartbeat clamped to `heartbeatRange`; nil for non-finite or non-positive values.
+    public static func clampedHeartbeat(_ seconds: Double) -> Double? {
+        guard seconds.isFinite, seconds > 0 else { return nil }
+        return min(max(seconds, heartbeatRange.lowerBound), heartbeatRange.upperBound)
+    }
+}
+
+extension Resolution {
+    /// The storage cap for the "captureResolution" preference values
+    /// ("Original", "4K", "1080p", "720p"); unknown or missing values mean no cap.
+    public static func capturePreference(_ value: String?) -> Resolution {
+        switch value {
+        case "4K": return .uhd4K
+        case "1080p": return .hd1080
+        case "720p": return .hd720
+        default: return .original
+        }
+    }
+}
+
+/// How kept frames store their pixels. Text (OCR/AX and search) is stored the same way in every mode.
+public enum StorageMode: String, Codable, Sendable, CaseIterable {
+    /// Each kept frame is written as a 1x HEIC still (`stills/YYYY-MM-DD/<frameID>.heic`) and OCR'd at once.
+    /// While the Mac is idle on AC power, older stills whose OCR and redaction are final are compacted into
+    /// 1x HEVC video segments at an explicit bitrate (`compactionTargetBitrate`).
+    case hybrid
+    /// The video path: frames go through the capture journal into 1x HEVC segments, encoded at an explicit
+    /// bitrate (`leanVideoTargetBitrate`) instead of the display-derived bitrate floors.
+    case leanVideo
+    /// Like `hybrid`, but stills are never compacted.
+    case eventStills
+    /// No pixels are written at all. Frames keep their text; OCR reads the in-memory capture only.
+    case textOnly
+}
+
+extension StorageMode {
+    /// Preference key: "hybrid" (default), "leanVideo", "eventStills" or "textOnly".
+    public static let preferenceKey = "storageMode"
+    /// Preference key for pixel retention in days; 0 keeps pixels as long as the text.
+    public static let pixelRetentionPreferenceKey = "pixelRetentionDays"
+    public static let defaultPixelRetentionDays = 30
+    /// Explicit HEVC bitrate for `leanVideo` segments and for compacted stills. Every segment is timed at
+    /// 30 fps whatever the capture rate, so this is a budget per 30 kept frames: 6 Mbps is about 25 KB a
+    /// frame. Measured at 1x with real Vision OCR (`HEVCLegibilityTests`), 6 Mbps is the lowest rate that
+    /// keeps at least 98% of screen text both in a typical session (99.8%) and when every frame is a
+    /// different screen (99.0%), at about 30 KB a 1440x900 frame against 104 KB for the HEIC still.
+    /// 2 Mbps keeps 80% and 27%.
+    public static let leanVideoTargetBitrate = 6_000_000
+    public static let compactionTargetBitrate = 6_000_000
+    /// HEIC quality for still frames (ImageIO lossy compression quality).
+    public static let stillHEICQuality = 0.5
+    /// Stills younger than this stay HEIC (fast timeline reads); older final stills may be compacted.
+    public static let compactionHotWindow: TimeInterval = 6 * 60 * 60
+    /// Compaction starts only after this much time without keyboard or mouse input, on AC power.
+    public static let compactionIdleSeconds: TimeInterval = 5 * 60
+
+    /// The stored mode; missing or unknown values mean `hybrid`.
+    public static func resolved(storedMode: String?) -> StorageMode {
+        storedMode.flatMap(StorageMode.init(rawValue:)) ?? .hybrid
+    }
+
+    /// Pixel retention from a stored day count: unset means 30 days, 0 keeps pixels as long as the text (nil),
+    /// and negative values are treated as unset.
+    public static func resolvedPixelRetentionDays(stored: Int?) -> Int? {
+        guard let stored else { return defaultPixelRetentionDays }
+        if stored == 0 { return nil }
+        return stored > 0 ? stored : defaultPixelRetentionDays
+    }
+
+    /// Measured pixel bytes per kept 1440x900 1x frame (`HEVCLegibilityTests`): a HEIC still at quality 0.5 is
+    /// about 104 KB; a frame in a 6 Mbps HEVC segment about 30 KB when every frame differs, and less in a typical
+    /// session. Used by the Settings storage estimate.
+    public static let measuredStillBytesPerFrame = 104_000
+    public static let measuredCompactedBytesPerFrame = 30_000
+
+    /// Long-run pixel bytes per kept frame: hybrid stills are compacted after `compactionHotWindow`, so only the
+    /// last six hours stay at the still size.
+    public var estimatedPixelBytesPerFrame: Int {
+        switch self {
+        case .hybrid, .leanVideo: return Self.measuredCompactedBytesPerFrame
+        case .eventStills: return Self.measuredStillBytesPerFrame
+        case .textOnly: return 0
+        }
+    }
+
+    /// Kept frames are written as HEIC stills.
+    public var writesStills: Bool { self == .hybrid || self == .eventStills }
+    /// Kept frames go through the capture journal and video encoder.
+    public var writesVideo: Bool { self == .leanVideo }
+    /// Idle compaction turns old stills into video.
+    public var compactsStills: Bool { self == .hybrid }
+    /// Frames are recorded with pixels at all.
+    public var keepsPixels: Bool { self != .textOnly }
+}
+
+/// Pixel density of captured frames.
+public enum CapturePixelDensity: String, Codable, Sendable, CaseIterable {
+    /// One pixel per point (1x). Apps whose accessibility text is too poor to
+    /// replace OCR get a transient 2x copy for OCR only; storage stays 1x.
+    case nominal
+    /// Native backing pixels (2x on Retina displays) for every frame.
+    case native
 }
 
 // MARK: - Storage Configuration
@@ -274,7 +472,8 @@ public struct StorageConfig: Codable, Sendable {
     /// Root directory for all stored data
     public let storageRootPath: String
 
-    /// How long to retain data in days (nil = forever)
+    /// How long to retain data in days (nil = forever). This is the text retention: frames, OCR text and
+    /// search entries older than this are deleted.
     public let retentionDays: Int?
 
     /// Maximum storage size in GB (nil = unlimited)
@@ -283,16 +482,27 @@ public struct StorageConfig: Codable, Sendable {
     /// Duration of each video segment in seconds
     public let segmentDurationSeconds: Int
 
+    /// How kept frames store their pixels (`storageMode` preference).
+    public let storageMode: StorageMode
+
+    /// How long pixels (video and still files) are kept in days (nil = as long as the text).
+    /// Expired frames keep their text and search entries (`pixelRetentionDays` preference).
+    public let pixelRetentionDays: Int?
+
     public init(
         storageRootPath: String = AppPaths.defaultStorageRoot,
         retentionDays: Int? = 90,
-        maxStorageGB: Double? = 50.0,
-        segmentDurationSeconds: Int = 300  // 5 minutes
+        maxStorageGB: Double? = 10.0,
+        segmentDurationSeconds: Int = 300,  // 5 minutes
+        storageMode: StorageMode = .hybrid,
+        pixelRetentionDays: Int? = StorageMode.defaultPixelRetentionDays
     ) {
         self.storageRootPath = storageRootPath
         self.retentionDays = retentionDays
         self.maxStorageGB = maxStorageGB
         self.segmentDurationSeconds = segmentDurationSeconds
+        self.storageMode = storageMode
+        self.pixelRetentionDays = pixelRetentionDays
     }
 
     public static let `default` = StorageConfig()
@@ -324,7 +534,7 @@ public struct ProcessingConfig: Codable, Sendable {
     public init(
         accessibilityEnabled: Bool = true,
         ocrAccuracyLevel: OCRAccuracyLevel = .accurate,
-        recognitionLanguages: [String] = ["en-US"],
+        recognitionLanguages: [String] = ProcessingConfig.defaultRecognitionLanguages,
         minimumConfidence: Float = 0.5,
         preferBackgroundProcessing: Bool = false
     ) {
@@ -336,6 +546,30 @@ public struct ProcessingConfig: Codable, Sendable {
     }
 
     public static let `default` = ProcessingConfig()
+
+    /// Simplified Chinese plus English. Vision's accurate recognizer reads mixed
+    /// Chinese/English screens with this pair; Latin-only screens are unaffected.
+    public static let defaultRecognitionLanguages = ["zh-Hans", "en-US"]
+
+    /// Preference key: Vision language codes in priority order, comma separated ("zh-Hans,en-US").
+    /// Read when processing starts, so a change applies after a restart.
+    public static let recognitionLanguagesPreferenceKey = "ocrRecognitionLanguages"
+
+    /// Languages from the stored preference. Missing, empty or malformed values mean the defaults; duplicates
+    /// are dropped and at most eight codes are kept.
+    public static func resolvedRecognitionLanguages(stored: String?) -> [String] {
+        guard let stored else { return defaultRecognitionLanguages }
+        var seen = Set<String>()
+        let codes = stored
+            .split(whereSeparator: { $0 == "," || $0 == " " || $0 == "\n" || $0 == ";" })
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { code in
+                !code.isEmpty && code.count <= 16
+                    && code.allSatisfy { ($0.isASCII && $0.isLetter) || $0 == "-" || $0 == "_" }
+            }
+            .filter { seen.insert($0.lowercased()).inserted }
+        return codes.isEmpty ? defaultRecognitionLanguages : Array(codes.prefix(8))
+    }
 }
 
 public enum OCRAccuracyLevel: String, Codable, Sendable {
@@ -461,6 +695,9 @@ public struct AppConfig: Codable, Sendable {
     }
 
     public static let `default` = AppConfig()
+
+    /// How kept frames store their pixels.
+    public var storageMode: StorageMode { storage.storageMode }
 }
 
 /// Each node records its mode, independently of later settings changes.

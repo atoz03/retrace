@@ -118,7 +118,7 @@ final class CaptureTriggerSchedulingTests: XCTestCase {
         let captureDisplayIDs = await backend.captureDisplayIDs()
         let frame = await collector.lastFrame()
         XCTAssertEqual(captureDisplayIDs, [7])
-        XCTAssertEqual(frame?.metadata.captureTrigger, .mouse)
+        XCTAssertEqual(frame?.metadata.captureTrigger, .click)
     }
 
     func testMouseClickSuppressesPendingWindowChangeCapture() async throws {
@@ -202,7 +202,7 @@ final class CaptureTriggerSchedulingTests: XCTestCase {
         await mouseClickMonitor.emitMouseUp()
         try await waitForOutcome { await collector.count() == 1 }
         let first = await collector.lastFrame()
-        XCTAssertEqual(first?.metadata.captureTrigger, .mouse)
+        XCTAssertEqual(first?.metadata.captureTrigger, .click)
         try await waitForOutcome { await collector.count() == 2 }
         let second = await collector.lastFrame()
         XCTAssertEqual(second?.metadata.captureTrigger, .interval)
@@ -713,7 +713,7 @@ final class CaptureTriggerSchedulingTests: XCTestCase {
         await displaySwitchMonitor.emitWindowChange()
         try await waitForOutcome { await collector.count() == 1 }
         let windowFrame = await collector.lastFrame()
-        XCTAssertEqual(windowFrame?.metadata.captureTrigger, .window)
+        XCTAssertEqual(windowFrame?.metadata.captureTrigger, .windowFocus)
         let captureCountAfterWindowChange = await backend.captureCount()
         XCTAssertEqual(captureCountAfterWindowChange, 1)
 
@@ -724,7 +724,7 @@ final class CaptureTriggerSchedulingTests: XCTestCase {
         await mouseClickMonitor.emitMouseUp()
         try await waitForOutcome { await collector.count() == 2 }
         let clickFrame = await collector.lastFrame()
-        XCTAssertEqual(clickFrame?.metadata.captureTrigger, .mouse)
+        XCTAssertEqual(clickFrame?.metadata.captureTrigger, .click)
         let finalCaptureCount = await backend.captureCount()
         let finalCollectedFrameCount = await collector.count()
         XCTAssertEqual(finalCaptureCount, 2)
@@ -983,6 +983,280 @@ final class CaptureTriggerSchedulingTests: XCTestCase {
         return try XCTUnwrap(frame)
     }
 
+    // MARK: - Event-driven triggers
+
+    func testTypingPauseCapturesOnceAfterKeyPressesStop() async throws {
+        let backend = FakeScreenCaptureBackend(frames: [
+            makeFrame(displayID: 31, pixelValue: 10),
+            makeFrame(displayID: 31, pixelValue: 90)
+        ])
+        let monitor = FakeMouseClickMonitor(startResult: true)
+        let collector = FrameCollector()
+        let manager = makeManager(
+            backend: backend,
+            displayMonitor: FakeDisplayMonitor(activeDisplayID: 31, hasPermission: true),
+            displaySwitchMonitor: FakeDisplaySwitchMonitor(),
+            mouseClickMonitor: monitor,
+            schedulingConfiguration: eventSchedulingConfiguration()
+        )
+        try await manager.startCapture(config: testConfig(captureOnMouseClick: false, schedulingMode: .eventDriven))
+        let streamTask = collectFrames(from: await manager.frameStream, into: collector)
+        addTeardownBlock {
+            streamTask.cancel()
+            try await manager.stopCapture()
+        }
+
+        for _ in 0..<5 { await monitor.emit(.keyDown) }
+        let duringTyping = await backend.captureCount()
+        XCTAssertEqual(duringTyping, 0, "Key presses alone must not capture")
+
+        try await waitForOutcome { await collector.count() == 1 }
+        try await sleep(milliseconds: 250)
+        let captures = await backend.captureCount()
+        let frame = await collector.lastFrame()
+        XCTAssertEqual(captures, 1, "One burst of typing yields one typing-pause capture")
+        XCTAssertEqual(frame?.metadata.captureTrigger, .typingPause)
+    }
+
+    func testScrollSettleCapturesAfterScrollingStops() async throws {
+        let backend = FakeScreenCaptureBackend(frames: [makeFrame(displayID: 32, pixelValue: 10)])
+        let monitor = FakeMouseClickMonitor(startResult: true)
+        let collector = FrameCollector()
+        let manager = makeManager(
+            backend: backend,
+            displayMonitor: FakeDisplayMonitor(activeDisplayID: 32, hasPermission: true),
+            displaySwitchMonitor: FakeDisplaySwitchMonitor(),
+            mouseClickMonitor: monitor,
+            schedulingConfiguration: eventSchedulingConfiguration()
+        )
+        try await manager.startCapture(config: testConfig(captureOnMouseClick: false, schedulingMode: .eventDriven))
+        let streamTask = collectFrames(from: await manager.frameStream, into: collector)
+        addTeardownBlock {
+            streamTask.cancel()
+            try await manager.stopCapture()
+        }
+
+        for _ in 0..<8 { await monitor.emit(.scroll) }
+        let duringScroll = await backend.captureCount()
+        XCTAssertEqual(duringScroll, 0)
+        try await waitForOutcome { await collector.count() == 1 }
+        let frame = await collector.lastFrame()
+        XCTAssertEqual(frame?.metadata.captureTrigger, .scrollSettle)
+    }
+
+    func testClipboardChangeAfterKeyPressCapturesWithoutSecondTypingCapture() async throws {
+        let backend = FakeScreenCaptureBackend(frames: [
+            makeFrame(displayID: 33, pixelValue: 10),
+            makeFrame(displayID: 33, pixelValue: 90)
+        ])
+        let monitor = FakeMouseClickMonitor(startResult: true)
+        let probe = FakeActivityProbe()
+        let collector = FrameCollector()
+        let manager = makeManager(
+            backend: backend,
+            displayMonitor: FakeDisplayMonitor(activeDisplayID: 33, hasPermission: true),
+            displaySwitchMonitor: FakeDisplaySwitchMonitor(),
+            mouseClickMonitor: monitor,
+            schedulingConfiguration: eventSchedulingConfiguration(),
+            activityProbe: probe
+        )
+        try await manager.startCapture(config: testConfig(captureOnMouseClick: false, schedulingMode: .eventDriven))
+        let streamTask = collectFrames(from: await manager.frameStream, into: collector)
+        addTeardownBlock {
+            streamTask.cancel()
+            try await manager.stopCapture()
+        }
+
+        probe.advancePasteboard()
+        await monitor.emit(.keyDown)
+        try await waitForOutcome { await collector.count() == 1 }
+        try await sleep(milliseconds: 300)
+        let frame = await collector.lastFrame()
+        let captures = await backend.captureCount()
+        XCTAssertEqual(frame?.metadata.captureTrigger, .clipboard)
+        XCTAssertEqual(captures, 1, "The clipboard capture already shows the settled typing")
+    }
+
+    func testClipboardChangeCoveredByClickCaptureDoesNotCaptureAgain() async throws {
+        let backend = FakeScreenCaptureBackend(frames: [
+            makeFrame(displayID: 34, pixelValue: 10),
+            makeFrame(displayID: 34, pixelValue: 90)
+        ])
+        let monitor = FakeMouseClickMonitor(startResult: true)
+        let probe = FakeActivityProbe()
+        let collector = FrameCollector()
+        let manager = makeManager(
+            backend: backend,
+            displayMonitor: FakeDisplayMonitor(activeDisplayID: 34, hasPermission: true),
+            displaySwitchMonitor: FakeDisplaySwitchMonitor(),
+            mouseClickMonitor: monitor,
+            schedulingConfiguration: eventSchedulingConfiguration(clipboardCheckDelay: 0.12),
+            activityProbe: probe
+        )
+        try await manager.startCapture(config: testConfig(schedulingMode: .eventDriven))
+        let streamTask = collectFrames(from: await manager.frameStream, into: collector)
+        addTeardownBlock {
+            streamTask.cancel()
+            try await manager.stopCapture()
+        }
+
+        probe.advancePasteboard()
+        await monitor.emit(.click)
+        try await waitForOutcome { await collector.count() == 1 }
+        try await sleep(milliseconds: 300)
+        let frame = await collector.lastFrame()
+        let captures = await backend.captureCount()
+        XCTAssertEqual(frame?.metadata.captureTrigger, .click)
+        XCTAssertEqual(captures, 1)
+    }
+
+    func testHeartbeatSuspendsWhileIdleAndResumesWhenActive() async throws {
+        let backend = FakeScreenCaptureBackend(frames: [makeFrame(displayID: 35, pixelValue: 10)])
+        let probe = FakeActivityProbe(idle: 600)
+        let collector = FrameCollector()
+        let counts = TriggerCountsRecorder()
+        let manager = makeManager(
+            backend: backend,
+            displayMonitor: FakeDisplayMonitor(activeDisplayID: 35, hasPermission: true),
+            displaySwitchMonitor: FakeDisplaySwitchMonitor(),
+            mouseClickMonitor: FakeMouseClickMonitor(startResult: true),
+            schedulingConfiguration: eventSchedulingConfiguration(
+                heartbeat: CaptureHeartbeatPolicy(activeInterval: 0.05, idleInterval: 0.05,
+                                                  recentInputWindow: 30, suspendAfterIdle: 120)
+            ),
+            activityProbe: probe
+        )
+        await manager.setTriggerCountsRecorder(counts)
+        try await manager.startCapture(config: testConfig(captureOnMouseClick: false, schedulingMode: .eventDriven))
+        let streamTask = collectFrames(from: await manager.frameStream, into: collector)
+
+        try await sleep(milliseconds: 250)
+        let whileIdle = await backend.captureCount()
+        XCTAssertEqual(whileIdle, 0, "No heartbeat while idle past the suspend threshold")
+
+        probe.setIdle(1)
+        try await waitForOutcome { await collector.count() == 1 }
+        let frame = await collector.lastFrame()
+        XCTAssertEqual(frame?.metadata.captureTrigger, .heartbeat)
+
+        streamTask.cancel()
+        try await manager.stopCapture()
+        try await waitForOutcome { await counts.reports().isEmpty == false }
+        let report = await counts.reports().last
+        XCTAssertEqual(report?.mode, "event")
+        XCTAssertEqual(report?.kept["heartbeat"], 1)
+        XCTAssertEqual(report?.heartbeatSuspended, 1)
+    }
+
+    func testHeartbeatDoesNotCaptureWhileScreenIsLocked() async throws {
+        let backend = FakeScreenCaptureBackend(frames: [makeFrame(displayID: 36, pixelValue: 10)])
+        let probe = FakeActivityProbe(idle: 1, locked: true)
+        let manager = makeManager(
+            backend: backend,
+            displayMonitor: FakeDisplayMonitor(activeDisplayID: 36, hasPermission: true),
+            displaySwitchMonitor: FakeDisplaySwitchMonitor(),
+            mouseClickMonitor: FakeMouseClickMonitor(startResult: true),
+            schedulingConfiguration: eventSchedulingConfiguration(
+                heartbeat: CaptureHeartbeatPolicy(activeInterval: 0.03, idleInterval: 0.03,
+                                                  recentInputWindow: 30, suspendAfterIdle: 120)
+            ),
+            activityProbe: probe
+        )
+        try await manager.startCapture(config: testConfig(captureOnMouseClick: false, schedulingMode: .eventDriven))
+        addTeardownBlock { try await manager.stopCapture() }
+
+        try await sleep(milliseconds: 200)
+        let captures = await backend.captureCount()
+        XCTAssertEqual(captures, 0)
+    }
+
+    func testSwitchToAnotherAppDuringSpacingIsDeferredNotDropped() async throws {
+        let backend = FakeScreenCaptureBackend(frames: [
+            makeFrame(displayID: 37, pixelValue: 10, appBundleID: "com.apple.Safari", appName: "Safari"),
+            makeFrame(displayID: 37, pixelValue: 90, appBundleID: "com.apple.Notes", appName: "Notes")
+        ])
+        let monitor = FakeMouseClickMonitor(startResult: true)
+        let switches = FakeDisplaySwitchMonitor()
+        let collector = FrameCollector()
+        let manager = makeManager(
+            backend: backend,
+            displayMonitor: FakeDisplayMonitor(activeDisplayID: 37, hasPermission: true),
+            displaySwitchMonitor: switches,
+            mouseClickMonitor: monitor,
+            appInfoProvider: FakeAppInfoProvider(metadata: FrameMetadata(
+                appBundleID: "com.apple.Notes", appName: "Notes", windowName: "Note", displayID: 37)),
+            schedulingConfiguration: eventSchedulingConfiguration(minimumInterCaptureInterval: 0.25)
+        )
+        try await manager.startCapture(config: testConfig(captureIntervalSeconds: 0, schedulingMode: .eventDriven))
+        let streamTask = collectFrames(from: await manager.frameStream, into: collector)
+        addTeardownBlock {
+            streamTask.cancel()
+            try await manager.stopCapture()
+        }
+
+        await monitor.emit(.click)
+        try await waitForOutcome { await collector.count() == 1 }
+        await switches.emitActivationWindowChange(bundleID: "com.apple.Notes", appName: "Notes")
+        try await waitForOutcome { await collector.count() == 2 }
+        let starts = await backend.captureStartTimes()
+        let frame = await collector.lastFrame()
+        XCTAssertEqual(frame?.metadata.captureTrigger, .appSwitch)
+        if starts.count == 2 {
+            XCTAssertGreaterThanOrEqual(starts[0].duration(to: starts[1]), .milliseconds(200),
+                "The switch waits for the minimum spacing")
+        }
+    }
+
+    func testExactRepeatIsSkippedBeforePixelConversion() async throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(root.appendingPathComponent("UI/Assets.xcassets/InPageURLInstructions.imageset/safari_instructions.png") as CFURL, nil))
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let metadata = FrameMetadata(appBundleID: "com.apple.Safari", windowName: "Docs", displayID: 1)
+        let renamed = FrameMetadata(appBundleID: "com.apple.Safari", windowName: "Docs (edited)", displayID: 1)
+        let backend = FakeScreenCaptureBackend(candidates: [
+            CaptureFrameCandidate(image: image, timestamp: Date(), metadata: metadata, windowID: 7),
+            CaptureFrameCandidate(image: image, timestamp: Date().addingTimeInterval(1), metadata: metadata, windowID: 7),
+            CaptureFrameCandidate(image: image, timestamp: Date().addingTimeInterval(2), metadata: renamed, windowID: 7)
+        ])
+        let clicks = FakeMouseClickMonitor(startResult: true)
+        let manager = makeManager(backend: backend, displayMonitor: FakeDisplayMonitor(activeDisplayID: 1, hasPermission: true),
+                                  displaySwitchMonitor: FakeDisplaySwitchMonitor(), mouseClickMonitor: clicks)
+        try await manager.startCapture(config: testConfig(captureIntervalSeconds: 0, captureOnWindowChange: false))
+        for expected in 1...3 {
+            await clicks.emitMouseUp()
+            for _ in 0..<100 {
+                if await manager.getStatistics().totalFramesCaptured >= expected { break }
+                try await sleep(milliseconds: 20)
+            }
+        }
+        let stats = await manager.getStatistics()
+        let fastSkipped = await manager.fastSkippedCaptureCount
+        XCTAssertEqual(stats.totalFramesCaptured, 3)
+        XCTAssertEqual(stats.framesDeduped, 2, "Identical pixels are still duplicates after a title change")
+        XCTAssertEqual(fastSkipped, 1, "Only the unchanged window, title and pixels skip conversion")
+        try await manager.stopCapture()
+    }
+
+    private func eventSchedulingConfiguration(
+        minimumInterCaptureInterval: TimeInterval = 0.02,
+        clipboardCheckDelay: TimeInterval = 0.03,
+        heartbeat: CaptureHeartbeatPolicy = CaptureHeartbeatPolicy()
+    ) -> CaptureSchedulingConfiguration {
+        CaptureSchedulingConfiguration(
+            minimumInterCaptureInterval: minimumInterCaptureInterval,
+            mouseClickSettleDelay: 0.005,
+            windowChangeSettleDelay: 0.005,
+            startWithImmediateIntervalCapture: false,
+            input: CaptureInputDebouncer(
+                typingPauseDelay: 0.15,
+                typingMinimumSpacing: 0.4,
+                scrollSettleDelay: 0.1,
+                clipboardCheckDelay: clipboardCheckDelay
+            ),
+            heartbeat: heartbeat
+        )
+    }
+
     private func makeManager(
         backend: FakeScreenCaptureBackend,
         displayMonitor: FakeDisplayMonitor,
@@ -1002,7 +1276,8 @@ final class CaptureTriggerSchedulingTests: XCTestCase {
             windowChangeSettleDelay: 0.06,
             startWithImmediateIntervalCapture: false
         ),
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        activityProbe: any CaptureActivityProbing = FakeActivityProbe()
     ) -> CaptureManager {
         CaptureManager(
             config: testConfig(),
@@ -1013,15 +1288,19 @@ final class CaptureTriggerSchedulingTests: XCTestCase {
             appInfoProvider: appInfoProvider,
             schedulingConfiguration: schedulingConfiguration,
             now: now,
-            permissionCheck: { true }
+            permissionCheck: { true },
+            activityProbe: activityProbe
         )
     }
 
+    /// Timer mode by default: these tests pin the fixed-interval schedule.
+    /// Event-driven tests pass `.eventDriven` with a fake activity probe.
     private func testConfig(
         captureIntervalSeconds: Double = 1.0,
         captureOnWindowChange: Bool = true,
         captureOnMouseClick: Bool = true,
-        adaptiveCaptureEnabled: Bool = true
+        adaptiveCaptureEnabled: Bool = true,
+        schedulingMode: CaptureSchedulingMode = .timer
     ) -> CaptureConfig {
         CaptureConfig(
             captureIntervalSeconds: captureIntervalSeconds,
@@ -1033,7 +1312,8 @@ final class CaptureTriggerSchedulingTests: XCTestCase {
             excludePrivateWindows: false,
             showCursor: true,
             captureOnWindowChange: captureOnWindowChange,
-            captureOnMouseClick: captureOnMouseClick
+            captureOnMouseClick: captureOnMouseClick,
+            schedulingMode: schedulingMode
         )
     }
 
@@ -1164,6 +1444,102 @@ final class MouseClickMonitorTests: XCTestCase {
         let launchCount = await launcher.launchCount()
         XCTAssertFalse(started)
         XCTAssertEqual(launchCount, 1)
+    }
+}
+
+final class CaptureInputSchedulingPolicyTests: XCTestCase {
+    private let start = Date(timeIntervalSince1970: 1_700_000_000)
+
+    private func at(_ seconds: TimeInterval) -> Date { start.addingTimeInterval(seconds) }
+
+    private func assertOffset(_ date: Date?, _ seconds: TimeInterval, file: StaticString = #filePath, line: UInt = #line) {
+        guard let date else { return XCTFail("Expected a deadline", file: file, line: line) }
+        XCTAssertEqual(date.timeIntervalSince(start), seconds, accuracy: 0.000_1, file: file, line: line)
+    }
+
+    func testTypingPauseWaitsForQuietAndKeepsTwoSecondSpacing() {
+        var debouncer = CaptureInputDebouncer()
+        debouncer.record(.keyDown, at: at(0), trackSettles: true)
+        debouncer.record(.keyDown, at: at(0.5), trackSettles: true)
+        assertOffset(debouncer.typingPauseDeadline, 1.2)
+        XCTAssertFalse(debouncer.takeDue(at: at(1.1)).contains(.typingPause))
+        XCTAssertTrue(debouncer.takeDue(at: at(1.201)).contains(.typingPause))
+
+        // Typing resumes at once: the next pause waits for the 2 s spacing.
+        debouncer.record(.keyDown, at: at(1.3), trackSettles: true)
+        assertOffset(debouncer.typingPauseDeadline, 3.201)
+        XCTAssertFalse(debouncer.takeDue(at: at(2.5)).contains(.typingPause))
+        XCTAssertTrue(debouncer.takeDue(at: at(3.202)).contains(.typingPause))
+        XCTAssertNil(debouncer.typingPauseDeadline)
+    }
+
+    func testScrollSettleAndClipboardChecks() {
+        var debouncer = CaptureInputDebouncer()
+        debouncer.record(.scroll, at: at(0), trackSettles: true)
+        debouncer.record(.scroll, at: at(0.3), trackSettles: true)
+        assertOffset(debouncer.nextDeadline, 0.7)
+        XCTAssertEqual(debouncer.takeDue(at: at(0.701)), [.scrollSettle])
+
+        debouncer.record(.click, at: at(1), trackSettles: true)
+        assertOffset(debouncer.clipboardArmedAt, 1)
+        XCTAssertEqual(debouncer.takeDue(at: at(1.301)), [.clipboardCheck])
+        XCTAssertNil(debouncer.nextDeadline, "Clicks arm only the pasteboard check")
+    }
+
+    func testTimerModeTracksNoSettlesButStillChecksPasteboard() {
+        var debouncer = CaptureInputDebouncer()
+        debouncer.record(.keyDown, at: at(0), trackSettles: false)
+        debouncer.record(.scroll, at: at(0), trackSettles: false)
+        XCTAssertNil(debouncer.typingPauseDeadline)
+        XCTAssertNil(debouncer.scrollSettleDeadline)
+        XCTAssertEqual(debouncer.takeDue(at: at(1)), [.clipboardCheck])
+    }
+
+    func testCaptureAfterQuietInputSatisfiesPendingSettles() {
+        var debouncer = CaptureInputDebouncer()
+        debouncer.record(.keyDown, at: at(0), trackSettles: true)
+        debouncer.record(.scroll, at: at(0), trackSettles: true)
+        debouncer.noteCapture(at: at(0.1), quietPeriod: 0.3)
+        XCTAssertNotNil(debouncer.typingPauseDeadline, "Too soon after input to show the result")
+        debouncer.noteCapture(at: at(0.35), quietPeriod: 0.3)
+        XCTAssertNil(debouncer.typingPauseDeadline)
+        XCTAssertNil(debouncer.scrollSettleDeadline)
+    }
+
+    func testHeartbeatPolicy() {
+        let policy = CaptureHeartbeatPolicy()
+        XCTAssertEqual(policy.decision(secondsSinceInput: 5, screenLocked: false, displayAsleep: false), .capture(interval: 10))
+        XCTAssertEqual(policy.decision(secondsSinceInput: 45, screenLocked: false, displayAsleep: false), .capture(interval: 60))
+        XCTAssertEqual(policy.decision(secondsSinceInput: 121, screenLocked: false, displayAsleep: false), .suspended(recheckAfter: 60))
+        XCTAssertEqual(policy.decision(secondsSinceInput: 1, screenLocked: true, displayAsleep: false), .suspended(recheckAfter: 60))
+        XCTAssertEqual(policy.decision(secondsSinceInput: 1, screenLocked: false, displayAsleep: true), .suspended(recheckAfter: 60))
+        XCTAssertEqual(policy.decision(secondsSinceInput: nil, screenLocked: false, displayAsleep: false), .capture(interval: 60))
+    }
+
+    func testTriggerCounterMetadataIsCountOnly() {
+        var counter = CaptureTriggerCounter()
+        counter.record(.typingPause, kept: true)
+        counter.record(.typingPause, kept: true)
+        counter.record(.click, kept: false)
+        counter.recordHeartbeatSuspended()
+        let metadata = counter.metadata(mode: .eventDriven)
+        XCTAssertEqual(metadata["mode"] as? String, "event")
+        XCTAssertEqual(metadata["kept"] as? Int, 2)
+        XCTAssertEqual(metadata["deduped"] as? Int, 1)
+        XCTAssertEqual(metadata["typing_pause"] as? Int, 2)
+        XCTAssertEqual(metadata["heartbeatSuspended"] as? Int, 1)
+        XCTAssertTrue(metadata.values.allSatisfy { $0 is Int || $0 is String })
+    }
+
+    func testStoredTriggersStayDecodableAcrossVersions() throws {
+        for legacy in ["window", "interval", "mouse"] {
+            XCTAssertNotNil(FrameCaptureTrigger(rawValue: legacy))
+        }
+        let unknown = #"{"displayID":1,"captureTrigger":"future_trigger"}"#
+        let decoded = try JSONDecoder().decode(FrameMetadata.self, from: Data(unknown.utf8))
+        XCTAssertNil(decoded.captureTrigger, "An unknown value from a newer version must not fail decoding")
+        let current = #"{"displayID":1,"captureTrigger":"typing_pause"}"#
+        XCTAssertEqual(try JSONDecoder().decode(FrameMetadata.self, from: Data(current.utf8)).captureTrigger, .typingPause)
     }
 }
 
@@ -1318,15 +1694,20 @@ private actor FakeDisplaySwitchMonitor: CaptureDisplaySwitchMonitoring {
 
 private actor FakeMouseClickMonitor: CaptureMouseClickMonitoring {
     private var startResult: Bool
-    private var mouseUpCallback: (@Sendable () async -> Void)?
+    private var inputCallback: (@Sendable (CaptureInputEvent) async -> Void)?
     private var isMonitoring = false
 
     init(startResult: Bool) {
         self.startResult = startResult
     }
 
-    func setOnLeftMouseUp(_ callback: (@Sendable () async -> Void)?) {
-        mouseUpCallback = callback
+    func setOnInputEvent(_ callback: (@Sendable (CaptureInputEvent) async -> Void)?) {
+        inputCallback = callback
+    }
+
+    func emit(_ event: CaptureInputEvent) async {
+        guard isMonitoring else { return }
+        await inputCallback?(event)
     }
 
     func startMonitoring() async -> Bool {
@@ -1345,8 +1726,7 @@ private actor FakeMouseClickMonitor: CaptureMouseClickMonitoring {
     func emitMouseDown() async {}
 
     func emitMouseUp() async {
-        guard isMonitoring else { return }
-        await mouseUpCallback?()
+        await emit(.click)
     }
 }
 
@@ -1538,5 +1918,42 @@ private final class CaptureTestClock: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         date = date.addingTimeInterval(seconds)
+    }
+}
+
+private final class FakeActivityProbe: CaptureActivityProbing, @unchecked Sendable {
+    private let lock = NSLock()
+    private var idle: TimeInterval?
+    private var locked: Bool
+    private var asleep: Bool
+    private var changeCount = 0
+
+    init(idle: TimeInterval? = 1, locked: Bool = false, asleep: Bool = false) {
+        self.idle = idle
+        self.locked = locked
+        self.asleep = asleep
+    }
+
+    func secondsSinceSystemInput() -> TimeInterval? { lock.withLock { idle } }
+    func isScreenLocked() -> Bool { lock.withLock { locked } }
+    func isDisplayAsleep(_ displayID: CGDirectDisplayID) -> Bool { lock.withLock { asleep } }
+    func pasteboardChangeCount() async -> Int? { lock.withLock { changeCount } }
+
+    func setIdle(_ seconds: TimeInterval?) { lock.withLock { idle = seconds } }
+    /// Simulates a copy: only the change count moves.
+    func advancePasteboard() { lock.withLock { changeCount += 1 } }
+}
+
+private actor TriggerCountsRecorder {
+    private var received: [CaptureTriggerCountsReport] = []
+    func append(_ report: CaptureTriggerCountsReport) { received.append(report) }
+    func reports() -> [CaptureTriggerCountsReport] { received }
+}
+
+private extension CaptureManager {
+    func setTriggerCountsRecorder(_ recorder: TriggerCountsRecorder) {
+        onCaptureTriggerCounts = { report, _ in
+            await recorder.append(report)
+        }
     }
 }

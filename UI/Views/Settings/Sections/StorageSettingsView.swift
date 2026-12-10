@@ -14,6 +14,8 @@ import UniformTypeIdentifiers
 extension SettingsView {
     var storageSettings: some View {
         VStack(alignment: .leading, spacing: 20) {
+            libraryDriveCard
+            screenImagesCard
             rewindDataCard
             databaseLocationsCard
             retentionPolicyCard

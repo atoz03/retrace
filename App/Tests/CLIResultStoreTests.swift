@@ -221,7 +221,12 @@ final class CLIServiceSearchIntegrationTests: XCTestCase {
             let semantic = await f.services.semanticSearch
             let ranker = await f.services.textReranker
             XCTAssertNil(semantic, "FTS reranking must not configure semantic services")
+            #if RETRACE_FULL_PROFILE
             XCTAssertEqual(ranker != nil, enabled)
+            #else
+            // The lean profile bundles no reranker, not even the developer Python helper: nothing to prepare.
+            XCTAssertNil(ranker)
+            #endif
         }
     }
 
