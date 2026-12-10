@@ -237,7 +237,7 @@ struct ModernPermissionRow: View {
                             .fill(Color.retraceSuccess)
                             .frame(width: 8, height: 8)
 
-                        Text(status.rawValue)
+                        Text(LocalizedStringKey(status.rawValue))
                             .font(.retraceCaptionMedium)
                             .foregroundColor(.retraceSuccess)
                     }
@@ -412,15 +412,15 @@ struct ModernDropdown: View {
             ForEach(options, id: \.0) { option in
                 Button(action: { selection = option.0 }) {
                     if selection == option.0 {
-                        Label(option.1, systemImage: "checkmark")
+                        Label(LocalizedStringKey(option.1), systemImage: "checkmark")
                     } else {
-                        Text(option.1)
+                        Text(LocalizedStringKey(option.1))
                     }
                 }
             }
         } label: {
             HStack {
-                Text(options.first(where: { $0.0 == selection })?.1 ?? "")
+                Text(LocalizedStringKey(options.first(where: { $0.0 == selection })?.1 ?? ""))
                     .font(.retraceCalloutMedium)
                     .foregroundColor(.retracePrimary)
 
@@ -460,7 +460,7 @@ struct ModernButton: View {
                     Image(systemName: icon)
                         .font(.retraceCaptionMedium)
                 }
-                Text(title)
+                Text(LocalizedStringKey(title))
                     .font(.retraceCaptionMedium)
             }
             .foregroundColor(foregroundColor)
@@ -511,16 +511,16 @@ struct FontStylePicker: View {
                     selection = style
                 }) {
                     VStack(spacing: 8) {
-                        Text("Aa")
+                        Text(L10n("Aa"))
                             .font(.system(size: 24, weight: .semibold, design: style.design))
                             .foregroundColor(selection == style ? .retracePrimary : .retraceSecondary)
 
                         VStack(spacing: 2) {
-                            Text(style.displayName)
+                            Text(LocalizedStringKey(style.displayName))
                                 .font(.system(size: 11, weight: .semibold, design: style.design))
                                 .foregroundColor(selection == style ? .retracePrimary : .retraceSecondary)
 
-                            Text(style.description)
+                            Text(LocalizedStringKey(style.description))
                                 .font(.system(size: 10, weight: .regular, design: style.design))
                                 .foregroundColor(.retraceSecondary)
                                 .lineLimit(1)
@@ -573,7 +573,7 @@ struct ColorThemePicker: View {
                     .fill(theme.glowColor)
                     .frame(width: 32, height: 32)
 
-                Text(theme.displayName)
+                Text(LocalizedStringKey(theme.displayName))
                     .font(.retraceCaptionBold)
                     .foregroundColor(isSelected ? .retracePrimary : .retraceSecondary)
             }
@@ -642,7 +642,7 @@ struct PauseReminderDelayPicker: View {
     var body: some View {
         HStack(spacing: 6) {
             ForEach(options, id: \.minutes) { option in
-                Text(option.label)
+                Text(LocalizedStringKey(option.label))
                     .font(selectedMinutes == option.minutes ? .retraceCalloutBold : .retraceCalloutMedium)
                     .foregroundColor(selectedMinutes == option.minutes ? .retracePrimary : .retraceSecondary)
                     .frame(maxWidth: .infinity)
@@ -737,7 +737,7 @@ struct RetentionPolicyPicker: View {
 
             HStack(spacing: 0) {
                 ForEach(0..<options.count, id: \.self) { index in
-                    Text(options[index].label)
+                    Text(LocalizedStringKey(options[index].label))
                         .font(index == Int(sliderIndex) ? .retraceTinyBold : .retraceTiny)
                         .foregroundColor(index == Int(sliderIndex) ? .retracePrimary : .retraceSecondary)
                         .frame(maxWidth: .infinity)

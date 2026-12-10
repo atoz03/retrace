@@ -318,13 +318,6 @@ extension SettingsView {
                 },
                 openSettingsAction: { openListenEventSettings() }
             )
-
-            ModernPermissionRow(
-                label: "Browser URL Extraction Permissions",
-                status: browserExtractionPermissionStatus,
-                enableAction: { openAutomationSettings() },
-                openSettingsAction: { openAutomationSettings() }
-            )
         }
         .task {
             await checkPermissions()

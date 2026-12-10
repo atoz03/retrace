@@ -236,6 +236,12 @@ struct RetraceApp: App {
             CommandGroup(replacing: .newItem) {
                 // Remove "New Window" because window creation is managed by dedicated controllers.
             }
+            CommandGroup(replacing: .saveItem) {
+                Button(L10n("Close Window")) {
+                    NSApp.keyWindow?.performClose(nil)
+                }
+                .keyboardShortcut("w", modifiers: .command)
+            }
         }
     }
 }

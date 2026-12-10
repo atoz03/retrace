@@ -517,11 +517,15 @@ public enum AccessibilityOCRCorrector {
         // Start from the last OCR node, with its preceding nodes as witnesses.
         // Other overlapping queries retain earlier passages and separate flows.
         for node in ordered.reversed() {
-            let before = neighbors[node].before, after = neighbors[node].after
-            let candidates = [before + [node] + after,
-                              Array(before.prefix(1)) + [node],
-                              [node] + Array(after.prefix(1)),
-                              Array(before.prefix(1)) + [node] + Array(after.prefix(1))]
+            let before = neighbors[node].before
+            let after = neighbors[node].after
+            let firstBefore = Array(before.prefix(1))
+            let firstAfter = Array(after.prefix(1))
+            let c1: [Int] = before + [node] + after
+            let c2: [Int] = firstBefore + [node]
+            let c3: [Int] = [node] + firstAfter
+            let c4: [Int] = firstBefore + [node] + firstAfter
+            let candidates: [[Int]] = [c1, c2, c3, c4]
             for candidate in candidates {
                 let chosen = Set(candidate), indices = ordered.filter { chosen.contains($0) }
                 guard indices.count > 1, seen.insert(indices).inserted else { continue }

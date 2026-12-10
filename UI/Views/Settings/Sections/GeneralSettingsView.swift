@@ -326,7 +326,7 @@ extension SettingsView {
                             .font(.retraceCalloutMedium)
                             .foregroundColor(.retracePrimary)
                         Spacer()
-                        Text(dashboardAppUsageViewModeSelection.displayName)
+                        Text(LocalizedStringKey(dashboardAppUsageViewModeSelection.displayName))
                             .font(.retraceCalloutBold)
                             .foregroundColor(.white)
                             .padding(.horizontal, 12)
@@ -339,7 +339,7 @@ extension SettingsView {
                         selection: dashboardAppUsageViewModeBinding,
                         options: DashboardAppUsageViewModeSetting.allCases
                     ) { option in
-                        Text(option.shortLabel)
+                        Text(LocalizedStringKey(option.shortLabel))
                     }
 
                     HStack {
@@ -477,7 +477,7 @@ extension SettingsView {
                             .font(.retraceCalloutMedium)
                             .foregroundColor(.retracePrimary)
                         Spacer()
-                        Text(timelineScrollOrientation.displayName)
+                        Text(LocalizedStringKey(timelineScrollOrientation.displayName))
                             .font(.retraceCalloutBold)
                             .foregroundColor(.white)
                             .padding(.horizontal, 12)
@@ -494,7 +494,7 @@ extension SettingsView {
                     }
 
                     HStack {
-                        Text(timelineScrollOrientation.description)
+                        Text(LocalizedStringKey(timelineScrollOrientation.description))
                             .font(.retraceCaption2)
                             .foregroundColor(.retraceSecondary.opacity(0.7))
 
@@ -556,7 +556,7 @@ extension SettingsView {
         let canClearShortcut = Self.canClearShortcut(shortcut.wrappedValue)
 
         return HStack {
-            Text(label)
+            Text(LocalizedStringKey(label))
                 .font(.retraceCaptionMedium)
                 .foregroundColor(.retracePrimary)
 
@@ -690,8 +690,8 @@ extension SettingsView {
         }
         .buttonStyle(.plain)
         .disabled(!isEnabled)
-        .help(helpText)
-        .accessibilityLabel(helpText)
+        .help(LocalizedStringKey(helpText))
+        .accessibilityLabel(LocalizedStringKey(helpText))
     }
 
     func loadSavedShortcuts() async {

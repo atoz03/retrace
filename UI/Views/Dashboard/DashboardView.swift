@@ -576,7 +576,16 @@ public struct DashboardView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 32)
                 .padding(.top, 28)
-                .padding(.bottom, 32)
+                .padding(.bottom, 16)
+
+            RecentCapturesStripView(
+                coordinator: coordinatorWrapper.coordinator,
+                isRecording: coordinatorWrapper.isRunning
+            )
+            .frame(maxWidth: dashboardMaxWidth)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 32)
+            .padding(.bottom, 20)
 
             // Two-column layout: metrics on left, app usage on right
             // This section expands to fill remaining height

@@ -3925,11 +3925,19 @@ extension TimelineWindowController {
         let delta: Double
         switch orientation {
         case .horizontal:
-            // Default behavior: left/right swipes move timeline.
-            delta = -event.scrollingDeltaX
+            // Prefer horizontal swipe; fall back to vertical wheel so standard mouse scroll wheels scrub left/right.
+            if abs(event.scrollingDeltaX) > 0.001 {
+                delta = -event.scrollingDeltaX
+            } else {
+                delta = -event.scrollingDeltaY
+            }
         case .vertical:
-            // Optional behavior: up/down swipes move timeline.
-            delta = -event.scrollingDeltaY
+            // Prefer vertical scroll; fall back to horizontal swipe if vertical delta is zero.
+            if abs(event.scrollingDeltaY) > 0.001 {
+                delta = -event.scrollingDeltaY
+            } else {
+                delta = -event.scrollingDeltaX
+            }
         }
 
         // --- Scroll orientation mismatch detection ---
