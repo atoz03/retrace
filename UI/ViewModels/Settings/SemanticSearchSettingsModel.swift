@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import Shared
+import Search
 import App
 
 /// What the Semantic Search settings need from the app. `AppCoordinator` is the real one.
@@ -539,23 +540,30 @@ final class SemanticSearchSettingsModel: ObservableObject {
             }
         }
         if defaults.bool(forKey: SmarterSearchSettings.acceptedKey), isEnabled, isImagesEnabled {
-            preparingReranker = true
-            defer { preparingReranker = false }
-            do {
-                try await backend.prepareSmarterSearchReranker { [weak self] value in
-                    Task { @MainActor in
-                        guard let self, generation == self.enableGeneration else { return }
-                        self.rerankerProgress = value
-                    }
-                }
-                guard generation == enableGeneration else { return }
-                isRerankAvailable = await backend.semanticRerankAvailability()
-                setRerankEnabled(true)
+            if EttinReranker.bundledRuntimeURL == nil {
+                // Lean plugin pack ships embedding search without the 565 MB local reranker runtime.
+                isRerankAvailable = false
                 defaults.set(false, forKey: SmarterSearchSettings.preparingKey)
                 backend.recordSmarterSearchAction("ready")
-            } catch {
-                guard generation == enableGeneration else { return }
-                errorMessage = "Embedding search is ready. The local reranker could not be prepared: \(error.localizedDescription)"
+            } else {
+                preparingReranker = true
+                defer { preparingReranker = false }
+                do {
+                    try await backend.prepareSmarterSearchReranker { [weak self] value in
+                        Task { @MainActor in
+                            guard let self, generation == self.enableGeneration else { return }
+                            self.rerankerProgress = value
+                        }
+                    }
+                    guard generation == enableGeneration else { return }
+                    isRerankAvailable = await backend.semanticRerankAvailability()
+                    setRerankEnabled(true)
+                    defaults.set(false, forKey: SmarterSearchSettings.preparingKey)
+                    backend.recordSmarterSearchAction("ready")
+                } catch {
+                    guard generation == enableGeneration else { return }
+                    errorMessage = "Embedding search is ready. The local reranker could not be prepared: \(error.localizedDescription)"
+                }
             }
         } else if defaults.bool(forKey: SmarterSearchSettings.acceptedKey), isEnabled {
             isRerankAvailable = await backend.semanticRerankAvailability()
@@ -844,6 +852,54 @@ final class SemanticSearchSettingsModel: ObservableObject {
         case .failed:
             return "Indexing stopped and will retry: \(status.detail ?? "unknown error")"
         }
+    }
+
+    /// Localized status line for UI display (keeps `statusText` stable in English for tests).
+    var localizedStatusText: String? {
+        if isRemovingIndex { return L10n("Removing index…") }
+        if preparingReranker {
+            let pct = Int(rerankerProgress * 100)
+            return pct > 0
+                ? L10nFormat("smart_search.status.preparing_reranker_pct", pct)
+                : L10n("Preparing local reranker…")
+        }
+        if let downloading {
+            let size = downloading == .text ? textModelSizeMB : imageModelSizeMB
+            let name = L10n(downloading == .text ? "model" : "image encoder")
+            return L10nFormat("smart_search.status.downloading", name, Int(downloadProgress * 100), size)
+        }
+        guard let status else { return nil }
+        guard isEnabled else {
+            return status.embeddedFrames > 0
+                ? L10nFormat("smart_search.status.off_kept", status.embeddedFrames.formatted())
+                : nil
+        }
+        let progress = Self.localizedProgressText(status)
+        switch status.state {
+        case .off:
+            return L10n("Starting…")
+        case .modelMissing:
+            return L10n("The model file is missing. Turn the switch off and on again to download it.")
+        case .helperMissing:
+            return L10n("Not available in this build.")
+        case .indexing:
+            return L10nFormat("smart_search.status.indexing", progress)
+        case .upToDate:
+            return L10nFormat("smart_search.status.up_to_date", progress)
+        case .paused:
+            return "\(L10n(status.detail ?? "Paused")) · \(progress)"
+        case .failed:
+            return L10nFormat("smart_search.status.failed", status.detail ?? L10n("unknown error"))
+        }
+    }
+
+    static func localizedProgressText(_ status: SemanticIndexStatus) -> String {
+        let embedded = status.embeddedFrames.formatted()
+        let total = status.indexedFrames.formatted()
+        if status.imagesEnabled || status.embeddedImages > 0 {
+            return L10nFormat("smart_search.progress.text_and_images", embedded, total, status.embeddedImages.formatted())
+        }
+        return L10nFormat("smart_search.progress.text_only", embedded, total)
     }
 
     /// "12,340 of 24,944 frames by text, 1,200 by screenshot"

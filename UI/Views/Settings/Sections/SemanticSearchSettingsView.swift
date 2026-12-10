@@ -33,26 +33,23 @@ struct SemanticSearchSettingsCard: View {
     private var switchesCard: some View {
         ModernSettingsCard(title: "Smarter Search", icon: "sparkle.magnifyingglass") {
             VStack(alignment: .leading, spacing: 12) {
-                SmarterSearchModelDetails()
                 if !model.isEnabled {
-                    Button("Turn on Smarter Search…") { model.requestActivation() }.disabled(model.isRemovingIndex)
+                    Button(L10n("Turn on Smarter Search…")) { model.requestActivation() }.disabled(model.isRemovingIndex)
                 }
                 if model.isEnabled || model.downloading != nil {
                     HStack {
-                        Button("View progress in System Monitor") {
+                        Button(L10n("View progress in System Monitor")) {
                             NotificationCenter.default.post(name: .openSystemMonitor, object: nil)
                         }
                         Spacer()
-                        Button(model.isPreparationPaused ? "Resume preparation" : "Pause preparation") {
+                        Button(L10n(model.isPreparationPaused ? "Resume preparation" : "Pause preparation")) {
                             model.setPreparationPaused(!model.isPreparationPaused)
                         }
                     }.font(.retraceCaption)
                 }
                 ModernToggleRow(
                     title: "Search by meaning",
-                    subtitle: "Find a moment by describing it, even when the exact words weren't on screen. "
-                        + "Runs entirely on this Mac and makes Relevance the default search order. "
-                        + "Downloads a \(model.textModelSizeMB) MB model once.",
+                    subtitle: L10nFormat("smart_search.text.subtitle", model.textModelSizeMB),
                     isOn: Binding(get: { model.isEnabled }, set: { if $0 { model.requestActivation() } else { model.setEnabled(false) } }),
                     disabled: !model.canChangeSwitches || model.isRemovingIndex,
                     badge: "BETA"
@@ -60,31 +57,28 @@ struct SemanticSearchSettingsCard: View {
 
                 ModernToggleRow(
                     title: "Also index what screens look like",
-                    subtitle: "Finds a screen by what it showed (a chart, a photo, a video call) as well as by its "
-                        + "text. Screens with no readable text at all aren't indexed yet. "
-                        + "Downloads a \(model.imageModelSizeMB) MB image encoder once. Screenshots are indexed "
-                        + "only while on power, about ten times more slowly than text.",
+                    subtitle: L10nFormat("smart_search.image.subtitle", model.imageModelSizeMB),
                     isOn: Binding(get: { model.isImagesEnabled }, set: { model.setImagesEnabled($0) }),
                     disabled: !model.canChangeSwitches || !model.isEnabled
                 )
 
-                ModernToggleRow(
-                    title: "Improve relevance with a local reranker",
-                    subtitle: model.isRerankAvailable
-                        ? "Ettin 68M reads the text and title of up to 20 results and refines their order after the first results appear. Runs entirely on this Mac."
-                        : "Prepared automatically when you turn on Smarter Search. No additional history index is needed.",
-                    isOn: Binding(get: { model.isRerankEnabled }, set: { model.setRerankEnabled($0) }),
-                    disabled: !model.isEnabled || !model.isRerankAvailable,
-                    badge: "BETA"
-                )
+                if model.isRerankAvailable {
+                    ModernToggleRow(
+                        title: "Improve relevance with a local reranker",
+                        subtitle: L10n("smart_search.reranker.subtitle"),
+                        isOn: Binding(get: { model.isRerankEnabled }, set: { model.setRerankEnabled($0) }),
+                        disabled: !model.isEnabled || !model.isRerankAvailable,
+                        badge: "BETA"
+                    )
+                }
 
                 if model.downloading != nil {
                     ProgressView(value: model.downloadProgress)
                         .tint(.retraceAccent)
                 }
 
-                if let statusText = model.statusText {
-                    Text(L10n(statusText))
+                if let statusText = model.localizedStatusText {
+                    Text(statusText)
                         .font(.retraceCaption2)
                         .foregroundColor(.retraceSecondary)
                         .fixedSize(horizontal: false, vertical: true)

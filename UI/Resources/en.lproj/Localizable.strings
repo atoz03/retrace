@@ -1,2 +1,13 @@
 /* Base English localization marker for Retrace */
 "Retrace" = "Retrace";
+"smart_search.text.subtitle" = "Describe what you remember (%d MB local model)";
+"smart_search.image.subtitle" = "Also index visuals on AC power (%d MB local model)";
+"smart_search.reranker.subtitle" = "Refine top 20 results locally with Ettin 68M";
+"smart_search.status.preparing_reranker_pct" = "Preparing local reranker: %d%%";
+"smart_search.status.downloading" = "Downloading %@: %d%% of %d MB";
+"smart_search.status.off_kept" = "Off (%@ indexed frames kept)";
+"smart_search.status.indexing" = "Indexing: %@";
+"smart_search.status.up_to_date" = "Up to date: %@";
+"smart_search.status.failed" = "Indexing paused, will retry: %@";
+"smart_search.progress.text_only" = "%@ of %@ frames (text)";
+"smart_search.progress.text_and_images" = "%@ of %@ frames (text), %@ (images)";
