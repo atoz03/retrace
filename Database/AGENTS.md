@@ -50,6 +50,7 @@ Database/
     ├── StorageCapPurgeTests.swift # Incremental auto-vacuum, pixel purge that keeps text, segment file name lookup
     ├── DatabaseManagerTests.swift
     ├── SQLiteReadSafetyTests.swift # Text-buffer lifetime, missing/error distinction and bounded lock retries
+    ├── SQLiteMemoryReleaseTests.swift # Page caches of the main and idle read connections given back, connections still usable
     ├── EdgeCaseTests.swift
     ├── ProcessingStatusIndexTests.swift # V19 upgrade, index population and production query plans
     ├── ProcessingQueueBatchTests.swift # Atomic backlog enqueue, statement reuse and eligibility checks

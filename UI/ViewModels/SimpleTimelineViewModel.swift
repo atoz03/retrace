@@ -848,10 +848,6 @@ public class SimpleTimelineViewModel: ObservableObject {
         }
     }
 
-    /// Whether the pointer is currently over the floating multi-display stack.
-    /// Used by the window controller to avoid hijacking stack scroll events.
-    @Published public var isDisplayStackHovering = false
-
     /// Currently selected frame index (for deletion, etc.) - nil means no selection
     @Published public var selectedFrameIndex: Int? = nil
 
@@ -1213,8 +1209,12 @@ public class SimpleTimelineViewModel: ObservableObject {
     /// Persistent SearchViewModel that survives overlay open/close
     /// This allows search results to be preserved when clicking on a result
     public lazy var searchViewModel: SearchViewModel = {
-        SearchViewModel(coordinator: coordinator)
+        hasCreatedSearchViewModel = true
+        return SearchViewModel(coordinator: coordinator)
     }()
+
+    /// Whether `searchViewModel` exists yet, so maintenance (memory reclamation) can skip it instead of creating it.
+    public private(set) var hasCreatedSearchViewModel = false
 
     /// Whether the timeline controls (tape, playhead, buttons) are hidden
     @Published public var areControlsHidden: Bool = false
@@ -4482,6 +4482,13 @@ public class SimpleTimelineViewModel: ObservableObject {
             )
             self.diskFrameBufferInactivityCleanupTask = nil
         }
+    }
+
+    /// Memory reclamation: drops the in-memory JPEG copies of frames (the disk frame buffer still has them) while
+    /// the timeline is hidden, and even while it is on screen when the system reports critical pressure.
+    public func reclaimMemory(level: MemoryReclamationLevel, isTimelineVisible: Bool) {
+        guard level == .critical || (level >= .elevated && !isTimelineVisible) else { return }
+        inMemoryJPEGFrameCache.removeAllObjects()
     }
 
     public func handleTimelineOpened() {
@@ -15231,10 +15238,11 @@ public class SimpleTimelineViewModel: ObservableObject {
 
         markVisibleSessionScrubStarted(source: isTrackpad ? "trackpad-scroll" : "mouse-wheel")
 
-        // Exit live mode on first scroll
+        // The first scroll leaves live mode. A trackpad gesture keeps sending deltas and navigates with the next
+        // ones; a mouse wheel step is one discrete event, so it also takes its step now (from the newest frame).
         if isInLiveMode {
             exitLiveMode()
-            return // First scroll exits live mode, don't navigate yet
+            if isTrackpad { return }
         }
 
         guard !frames.isEmpty else { return }

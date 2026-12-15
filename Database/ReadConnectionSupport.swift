@@ -293,6 +293,21 @@ public actor SQLiteReadConnectionPool {
         )
     }
 
+    /// Releases unused page-cache memory of the idle connections (`sqlite3_db_release_memory`). Connections in
+    /// use are left alone. Returns the number of connections released.
+    @discardableResult
+    public func releaseIdleConnectionMemory() -> Int {
+        guard !isClosed else { return 0 }
+        var released = 0
+        for lease in idleConnections {
+            guard let handle = lease.connection.getConnection() else { continue }
+            if sqlite3_db_release_memory(handle) == SQLITE_OK {
+                released += 1
+            }
+        }
+        return released
+    }
+
     public func close() async {
         isClosed = true
         failQueuedCheckouts()

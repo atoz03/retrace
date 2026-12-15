@@ -60,9 +60,12 @@ public class TimelineWindowController: NSObject {
             }
         }
     }
-    /// Ignore scroll-wheel input for a short grace period after opening in live mode.
-    /// This prevents residual trackpad momentum from immediately exiting live mode.
+    /// Until this time after opening in live mode, gesture input that began before the timeline opened (such as
+    /// trackpad momentum from a swipe made in another app) is ignored, so it cannot exit live mode by itself.
+    /// Wheel steps and gestures that begin after the open always scrub.
     private var suppressLiveScrollUntil: CFAbsoluteTime = 0
+    /// Maps wheel and trackpad events to scrub steps; reset each time the monitors are installed.
+    private var scrollInterpreter = TimelineScrollInterpreter()
 
     // MARK: - Emergency Escape (CGEvent tap for when main thread is blocked)
 
@@ -189,8 +192,8 @@ public class TimelineWindowController: NSObject {
 
     /// Maximum age of velocity samples to consider (seconds)
     private static let velocitySampleWindow: CFAbsoluteTime = 0.08
-    /// Live-mode scroll suppression window (seconds) applied on open.
-    private static let liveScrollSuppressDuration: CFAbsoluteTime = 0.30
+    /// How long after a live-mode open carried-over gesture input is ignored (seconds).
+    private static let liveScrollCarryOverWindow: CFAbsoluteTime = 1.0
     private static let timelineSettingsStore = UserDefaults(suiteName: AppPaths.settingsSuiteName) ?? .standard
 
     /// Accumulated wrong-axis and right-axis scroll magnitudes for orientation mismatch detection
@@ -1577,7 +1580,7 @@ public class TimelineWindowController: NSObject {
 
         let isLive = timelineViewModel?.isInLiveMode ?? false
         if isLive {
-            suppressLiveScrollUntil = CFAbsoluteTimeGetCurrent() + Self.liveScrollSuppressDuration
+            suppressLiveScrollUntil = CFAbsoluteTimeGetCurrent() + Self.liveScrollCarryOverWindow
         } else {
             suppressLiveScrollUntil = 0
         }
@@ -1979,6 +1982,23 @@ public class TimelineWindowController: NSObject {
         destroyMountedPresentation()
         if let coordinator {
             await coordinator.purgeVideoDecodingCaches(reason: "timeline hidden")
+        }
+        // If the timeline stays hidden, give back what it kept for the next open.
+        MemoryReclamationInstaller.timelineDidHide()
+    }
+
+    /// Memory reclamation for the timeline (see `MemoryReclamationInstaller`): frame copies and search result
+    /// thumbnails that are not on screen, or (at critical pressure) that can be decoded again even if they are.
+    func reclaimMemory(level: MemoryReclamationLevel) {
+        guard let viewModel = timelineViewModel else { return }
+        let isOnScreen = isVisible
+        viewModel.reclaimMemory(level: level, isTimelineVisible: isOnScreen)
+        // Never create the lazy search model just to empty it.
+        if viewModel.hasCreatedSearchViewModel {
+            viewModel.searchViewModel.reclaimThumbnailMemory(
+                level: level,
+                resultsOnScreen: isOnScreen && viewModel.isSearchOverlayVisible
+            )
         }
     }
 
@@ -2655,6 +2675,11 @@ extension TimelineWindowController: NSWindowDelegate {
 extension TimelineWindowController {
 
     private func setupEventMonitors() {
+        // Both open paths install the monitors; installing twice must not stack a second set, which would
+        // handle every key and scroll event twice.
+        removeInstalledEventMonitors()
+        scrollInterpreter.reset()
+
         // Monitor for mouse events to handle click-drag scrubbing on the timeline tape
         mouseEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .leftMouseDragged, .flagsChanged]) { [weak self] event in
             guard let self = self, self.isVisible else { return event }
@@ -2817,16 +2842,12 @@ extension TimelineWindowController {
                 }
                 self.handleKeyEvent(event)
             } else if event.type == .scrollWheel {
-                // Don't handle scroll events when search UI, filter dropdown, or tag submenu should own wheel input.
+                // Don't scrub while an open overlay owns wheel input.
                 if let viewModel = self.timelineViewModel,
-                   (viewModel.searchViewModel.isRecentEntriesPopoverVisible ||
-                    (viewModel.isSearchOverlayVisible &&
-                     (viewModel.searchViewModel.isDropdownOpen || viewModel.searchViewModel.isSearchOverlayExpanded)) ||
-                    viewModel.isFilterDropdownOpen ||
-                    (viewModel.showTagSubmenu || viewModel.isDisplayStackHovering)) {
-                    return // Let SwiftUI handle it
+                   TimelineWindowController.overlayOwnsScrollWheel(viewModel) {
+                    return
                 }
-                self.handleScrollEvent(event, source: "GLOBAL")
+                self.handleScrollEvent(event, source: .global)
             } else if event.type == .magnify {
                 self.handleMagnifyEvent(event)
             }
@@ -3031,32 +3052,19 @@ extension TimelineWindowController {
                     return nil // Consume the event
                 }
             } else if event.type == .scrollWheel {
-                // Let UI overlays consume scrolling before timeline navigation.
-                if let viewModel = self?.timelineViewModel {
-                    // Comment overlay thread/composer are scrollable and should own wheel events.
-                    if viewModel.showCommentSubmenu {
-                        return event
-                    }
-                    // Filter-panel popovers are ScrollViews.
-                    if viewModel.isFilterDropdownOpen {
-                        return event
-                    }
-                    // Timeline context-menu tag submenu is also scrollable.
-                    if viewModel.showTagSubmenu || viewModel.isDisplayStackHovering {
-                        return event
-                    }
-                    // The recent-entry popover should own wheel events while open.
-                    if viewModel.searchViewModel.isRecentEntriesPopoverVisible {
-                        return event
-                    }
-                    // Expanded search overlay (and its dropdowns) should own wheel events.
-                    if viewModel.isSearchOverlayVisible &&
-                        (viewModel.searchViewModel.isDropdownOpen ||
-                         viewModel.searchViewModel.isSearchOverlayExpanded) {
-                        return event
-                    }
+                guard let self else { return event }
+                // Scrolling aimed at another window of the app (a popover, a sheet, the standalone comment
+                // composer, a save panel) belongs to that window.
+                if let eventWindow = event.window, eventWindow !== self.window {
+                    return event
                 }
-                self?.handleScrollEvent(event, source: "LOCAL")
+                // Let open overlays (comment thread, filter and search dropdowns, tag submenu, expanded search)
+                // scroll their own content.
+                if let viewModel = self.timelineViewModel,
+                   TimelineWindowController.overlayOwnsScrollWheel(viewModel) {
+                    return event
+                }
+                self.handleScrollEvent(event, source: .local)
                 return nil // Consume scroll events
             } else if event.type == .magnify {
                 self?.handleMagnifyEvent(event)
@@ -3069,7 +3077,10 @@ extension TimelineWindowController {
     private func removeEventMonitors() {
         // End any in-progress tape drag before removing monitors
         forceEndTapeDrag()
+        removeInstalledEventMonitors()
+    }
 
+    private func removeInstalledEventMonitors() {
         if let monitor = eventMonitor {
             NSEvent.removeMonitor(monitor)
             eventMonitor = nil
@@ -3909,7 +3920,24 @@ extension TimelineWindowController {
         }
     }
 
-    private func handleScrollEvent(_ event: NSEvent, source: String) {
+    /// Where a scroll event was seen: dispatched to this app (local monitor) or to another app (global monitor).
+    enum ScrollEventSource {
+        case local
+        case global
+    }
+
+    /// Open overlays with their own scrollable content take wheel input instead of the timeline. Only state that
+    /// describes something on screen counts: search popovers and dropdowns only while the search overlay is.
+    static func overlayOwnsScrollWheel(_ viewModel: SimpleTimelineViewModel) -> Bool {
+        if viewModel.showCommentSubmenu || viewModel.isFilterDropdownOpen || viewModel.showTagSubmenu {
+            return true
+        }
+        guard viewModel.isSearchOverlayVisible else { return false }
+        let search = viewModel.searchViewModel
+        return search.isRecentEntriesPopoverVisible || search.isDropdownOpen || search.isSearchOverlayExpanded
+    }
+
+    private func handleScrollEvent(_ event: NSEvent, source: ScrollEventSource) {
         guard isVisible, let viewModel = timelineViewModel else { return }
 
         // Dedicated overlays own wheel gestures while visible.
@@ -3917,45 +3945,34 @@ extension TimelineWindowController {
             return
         }
 
-        if viewModel.isInLiveMode, CFAbsoluteTimeGetCurrent() < suppressLiveScrollUntil {
+        let orientationRaw = Self.timelineSettingsStore.string(forKey: "timelineScrollOrientation") ?? "horizontal"
+        let orientation = TimelineScrollOrientation(rawValue: orientationRaw) ?? .horizontal
+
+        // Over the timeline window, scrolling along the other axis scrubs too (a vertical mouse wheel, or a
+        // gesture that clearly moves along it). Events for other apps only count while the pointer is over the
+        // timeline window (for example while it fades in); elsewhere only the configured axis scrubs.
+        let allowsOtherAxis: Bool
+        switch source {
+        case .local:
+            allowsOtherAxis = true
+        case .global:
+            allowsOtherAxis = window.map { $0.frame.contains(NSEvent.mouseLocation) } ?? false
+        }
+
+        let scrub = scrollInterpreter.interpret(
+            TimelineScrollInterpreter.Sample(event: event),
+            orientation: orientation == .horizontal ? .horizontal : .vertical,
+            allowsOtherAxis: allowsOtherAxis
+        )
+
+        if let scrub, scrub.continuesEarlierGesture, viewModel.isInLiveMode,
+           CFAbsoluteTimeGetCurrent() < suppressLiveScrollUntil {
             return
         }
 
-        let orientationRaw = Self.timelineSettingsStore.string(forKey: "timelineScrollOrientation") ?? "horizontal"
-        let orientation = TimelineScrollOrientation(rawValue: orientationRaw) ?? .horizontal
-        let deltaX = event.scrollingDeltaX
-        let deltaY = event.scrollingDeltaY
-
-        // A classic mouse wheel scrolls on one axis only and reports no gesture phases (trackpads and Magic Mouse
-        // always do). Over the timeline window itself (the local monitor), let such a wheel scrub along the
-        // configured axis. Trackpad swipes, inner scroll views (handled before this point) and the global
-        // monitor keep their behavior.
-        let isPhaselessWheel = !event.hasPreciseScrollingDeltas
-            || (event.phase.isEmpty && event.momentumPhase.isEmpty)
-        let mapsWheelToTimelineAxis = source == "LOCAL" && isPhaselessWheel
-        var mappedWheelAxis = false
-
-        var delta: Double
-        switch orientation {
-        case .horizontal:
-            // Default behavior: left/right swipes move timeline.
-            delta = -deltaX
-            if mapsWheelToTimelineAxis, abs(deltaX) < 0.001, abs(deltaY) > 0.001 {
-                delta = -deltaY
-                mappedWheelAxis = true
-            }
-        case .vertical:
-            // Optional behavior: up/down swipes move timeline.
-            delta = -deltaY
-            if mapsWheelToTimelineAxis, abs(deltaY) < 0.001, abs(deltaX) > 0.001 {
-                delta = -deltaX
-                mappedWheelAxis = true
-            }
-        }
-
         // --- Scroll orientation mismatch detection ---
-        // A mapped mouse wheel already scrubs, so it never suggests switching the orientation setting.
-        if !hasShownScrollOrientationHint && !mappedWheelAxis {
+        // Scrolling that already scrubs along the other axis never suggests switching the orientation setting.
+        if !hasShownScrollOrientationHint && scrub?.usedOtherAxis != true {
             let wrongAxisMag = abs(orientation == .horizontal ? event.scrollingDeltaY : event.scrollingDeltaX)
             let rightAxisMag = abs(orientation == .horizontal ? event.scrollingDeltaX : event.scrollingDeltaY)
 
@@ -3975,18 +3992,15 @@ extension TimelineWindowController {
             }
         }
 
-        // Trackpads have precise scrolling deltas, mice do not
-        let isTrackpad = event.hasPreciseScrollingDeltas
+        guard let scrub else { return }
 
-        if abs(delta) > 0.001 {
-            // Cancel any tape drag momentum on real scroll input
-            viewModel.cancelTapeDragMomentum()
+        // Cancel any tape drag momentum on real scroll input
+        viewModel.cancelTapeDragMomentum()
 
-            onScroll?(delta)
-            // Forward scroll to view model
-            Task { @MainActor in
-                await viewModel.handleScroll(delta: CGFloat(delta), isTrackpad: isTrackpad)
-            }
+        onScroll?(scrub.delta)
+        // Forward scroll to view model
+        Task { @MainActor in
+            await viewModel.handleScroll(delta: CGFloat(scrub.delta), isTrackpad: scrub.isContinuous)
         }
     }
 

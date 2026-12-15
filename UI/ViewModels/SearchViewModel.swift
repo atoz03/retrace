@@ -686,6 +686,14 @@ public class SearchViewModel: ObservableObject {
         PreviewCacheDiskWorker.shared.requestTrim(Self.thumbnailTrimPolicy)
     }
 
+    /// Memory reclamation: drops decoded result thumbnails (they reload from the disk cache when shown again)
+    /// when no results are on screen, or at critical pressure.
+    public func reclaimThumbnailMemory(level: MemoryReclamationLevel, resultsOnScreen: Bool) {
+        guard level == .critical || (level >= .elevated && !resultsOnScreen) else { return }
+        guard !thumbnailCache.isEmpty || !loadingThumbnails.isEmpty else { return }
+        clearInMemoryThumbnailCache()
+    }
+
     private func clearInMemoryThumbnailCache() {
         thumbnailCache.removeAll()
         thumbnailCosts.removeAll()

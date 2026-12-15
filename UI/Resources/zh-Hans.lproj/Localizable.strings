@@ -906,6 +906,7 @@
 "Unpin" = "取消固定";
 "Current" = "当前";
 "Unpin display" = "取消固定显示器";
+"Pin display" = "固定显示器";
 "Click to copy frame ID" = "点按复制帧 ID";
 "No browser URL on this frame" = "此帧没有浏览器网址";
 "Scan Text" = "识别文字";

@@ -3,14 +3,19 @@ import AVKit
 import Shared
 
 /// Picture-in-Picture thumbnail view for secondary displays in multi-display mode.
-/// Shows a small video frame with state badges and pin/unpin action.
+/// Shows the display's frame (fitted, never cropped) with state badges and pin/unpin action.
 /// Tapping the thumbnail performs the same primary action as the center button.
 struct PIPThumbnailView: View {
+    /// Longest side of a decoded display thumbnail, in pixels (thumbnails are at most about 300 pt wide).
+    static let maxPixelSize = 640
+
     let displayLabel: String
     let videoInfo: FrameVideoInfo?
     let isCurrentDisplay: Bool
     let isPinnedDisplay: Bool
     let onPrimaryAction: () -> Void
+    /// Reports the decoded picture's pixel size, so the panel can box the display at its aspect ratio.
+    var onPixelSize: ((CGSize) -> Void)? = nil
     @State private var forceReload = false
     @State private var isThumbnailHovering = false
     @State private var isPinButtonHovering = false
@@ -19,13 +24,13 @@ struct PIPThumbnailView: View {
         ZStack {
             Button(action: triggerPrimaryAction) {
                 ZStack(alignment: .bottomLeading) {
-                    // Frame content: a still file, or a video frame
-                    if let videoInfo = videoInfo, videoInfo.isStillBacked {
-                        StillFrameImageView(videoInfo: videoInfo, contentMode: .fill)
-                            .aspectRatio(16/10, contentMode: .fill)
+                    // Frame content, fitted inside the box: a still or a finalized video frame decoded at
+                    // thumbnail size, or (for a video still being written) a video frame view.
+                    if let videoInfo,
+                       let request = TapeThumbnailRequest(displayThumbnailOf: videoInfo, maxPixelSize: Self.maxPixelSize) {
+                        DisplayThumbnailImage(request: request, onPixelSize: onPixelSize)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .clipped()
-                    } else if let videoInfo = videoInfo {
+                    } else if let videoInfo = videoInfo, videoInfo.isVideoBacked {
                         SimpleVideoFrameView(
                             videoInfo: videoInfo,
                             debugContext: nil,
@@ -33,16 +38,14 @@ struct PIPThumbnailView: View {
                             onLoadFailed: nil,
                             onLoadSuccess: nil
                         )
-                        .aspectRatio(16/10, contentMode: .fill)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color.black)
                         .clipped()
                     } else {
                         // No frame available — show placeholder
                         Rectangle()
                             .fill(Color.black.opacity(0.6))
-                            .aspectRatio(16/10, contentMode: .fill)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .clipped()
                             .overlay(
                                 Image(systemName: "display")
                                     .font(.title3)
@@ -150,6 +153,58 @@ struct PIPThumbnailView: View {
                 Capsule()
                     .stroke(Color.white.opacity(0.25), lineWidth: 0.6)
             )
+    }
+}
+
+/// A display thumbnail decoded at thumbnail size (ImageIO for stills, AVAssetImageGenerator for finalized videos,
+/// through the tape's bounded thumbnail cache) and fitted inside its box.
+private struct DisplayThumbnailImage: View {
+    let request: TapeThumbnailRequest
+    let onPixelSize: ((CGSize) -> Void)?
+
+    @ObservedObject private var invalidation = TapeThumbnailInvalidation.shared
+    @State private var image: CGImage?
+
+    private struct LoadKey: Hashable {
+        let request: TapeThumbnailRequest
+        let generation: Int
+    }
+
+    init(request: TapeThumbnailRequest, onPixelSize: ((CGSize) -> Void)?) {
+        self.request = request
+        self.onPixelSize = onPixelSize
+        _image = State(initialValue: TapeThumbnailStore.shared.image(for: request.cacheKey))
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.6)
+            if let image {
+                Image(decorative: image, scale: 1)
+                    .resizable()
+                    .interpolation(.medium)
+                    .aspectRatio(contentMode: .fit)
+            }
+        }
+        .task(id: LoadKey(request: request, generation: invalidation.generation)) {
+            // While scrubbing, the previous picture stays until the next one is decoded, and frames that only
+            // flash past are never decoded.
+            let loaded: CGImage?
+            if let cached = TapeThumbnailStore.shared.image(for: request.cacheKey) {
+                loaded = cached
+            } else {
+                if image != nil {
+                    try? await Task.sleep(for: .milliseconds(60), clock: .continuous)
+                    guard !Task.isCancelled else { return }
+                }
+                loaded = await TapeThumbnailLoader.thumbnail(for: request)
+            }
+            guard !Task.isCancelled else { return }
+            image = loaded
+            if let loaded {
+                onPixelSize?(CGSize(width: loaded.width, height: loaded.height))
+            }
+        }
     }
 }
 

@@ -25,6 +25,11 @@ struct TapeThumbnailRequest: Hashable, Sendable {
     let frameIndexInVideo: Int
     let frameRate: Double
     let isStill: Bool
+    /// Longest side of the decoded image, in pixels.
+    var maxPixelSize: Int = TapeThumbnailStore.maxPixelSize
+    /// Tape tiles accept a video frame from within half a second, which decodes faster; a display thumbnail
+    /// shows the exact frame.
+    var requiresExactVideoFrame = false
 
     /// Thumbnails only for frames whose pixels are final: OCR (and any redaction) done, a still or a finalized
     /// video, and not hidden.
@@ -42,6 +47,26 @@ struct TapeThumbnailRequest: Hashable, Sendable {
         frameRate = info.frameRate > 0 ? info.frameRate : 30
         let rewrite = info.videoReencodedAt.map { Int64($0.timeIntervalSince1970 * 1000) } ?? 0
         cacheKey = "\(frame.frame.source.rawValue)|\(frame.frame.id.value)|\(info.frameIndex)|\(rewrite)|\(info.videoPath)"
+    }
+
+    /// A thumbnail of another display in the timeline's display panel: a still, or a frame of a finalized video
+    /// (a video still being written has no thumbnail here), decoded at `maxPixelSize`.
+    init?(displayThumbnailOf info: FrameVideoInfo, maxPixelSize: Int) {
+        guard !info.videoPath.isEmpty else { return nil }
+        if info.isStillBacked {
+            isStill = true
+        } else if info.isVideoBacked, info.isVideoFinalized {
+            isStill = false
+        } else {
+            return nil
+        }
+        path = info.videoPath
+        frameIndexInVideo = info.frameIndex
+        frameRate = info.frameRate > 0 ? info.frameRate : 30
+        self.maxPixelSize = maxPixelSize
+        requiresExactVideoFrame = true
+        let rewrite = info.videoReencodedAt.map { Int64($0.timeIntervalSince1970 * 1000) } ?? 0
+        cacheKey = "display|\(maxPixelSize)|\(info.frameIndex)|\(rewrite)|\(info.videoPath)"
     }
 }
 
@@ -184,7 +209,7 @@ enum TapeThumbnailLoader {
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
                     kCGImageSourceCreateThumbnailWithTransform: true,
                     kCGImageSourceShouldCacheImmediately: true,
-                    kCGImageSourceThumbnailMaxPixelSize: TapeThumbnailStore.maxPixelSize
+                    kCGImageSourceThumbnailMaxPixelSize: request.maxPixelSize
                 ]
                 continuation.resume(returning: CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary))
             }
@@ -201,10 +226,11 @@ enum TapeThumbnailLoader {
 
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
         generator.appliesPreferredTrackTransform = true
-        let side = CGFloat(TapeThumbnailStore.maxPixelSize)
+        let side = CGFloat(request.maxPixelSize)
         generator.maximumSize = CGSize(width: side, height: side)
         // A tile stands for many frames; any frame within half a second decodes faster and looks the same.
-        let tolerance = CMTime(value: 300, timescale: 600)
+        // A display thumbnail must show the frame at the playhead.
+        let tolerance = request.requiresExactVideoFrame ? CMTime.zero : CMTime(value: 300, timescale: 600)
         generator.requestedTimeToleranceBefore = tolerance
         generator.requestedTimeToleranceAfter = tolerance
 

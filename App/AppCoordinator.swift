@@ -1110,6 +1110,29 @@ public actor AppCoordinator {
         }
     }
 
+    // MARK: - Memory Reclamation
+
+    private var memoryReclamationRegistration: MemoryReclamationCenter.Registration?
+
+    /// Registers the backend's rebuildable memory with the app-wide reclamation center (once): expired
+    /// captured frames, SQLite page caches, and video decoders. Decoders stay while the timeline is on screen
+    /// unless the system reports critical pressure.
+    public func registerMemoryReclamation(center: MemoryReclamationCenter = .shared) {
+        guard memoryReclamationRegistration == nil else { return }
+        memoryReclamationRegistration = center.register("backend") { [weak self] level in
+            await self?.reclaimMemory(level: level)
+        }
+    }
+
+    /// One reclamation pass over the backend. Never drops captured frames OCR still needs.
+    public func reclaimMemory(level: MemoryReclamationLevel) async {
+        RecentCapturedFrameCache.shared.trimExpired()
+        await services.database.releaseMemory()
+        if level == .critical || (level >= .elevated && !isTimelineVisible) {
+            await purgeVideoDecodingCaches(reason: "memory reclamation")
+        }
+    }
+
     // MARK: - Lifecycle
 
     /// Initialize all services

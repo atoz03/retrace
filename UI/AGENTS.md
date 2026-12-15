@@ -17,7 +17,9 @@ UI/
 │   └── SafariInPageURLAllow.imageset/  # Safari screenshot: confirmation dialog with Allow button
 ├── Views/
 │   ├── FullscreenTimeline/
-│   │   └── PIPThumbnailView.swift      # Secondary-display thumbnail swap UI
+│   │   ├── PIPThumbnailView.swift      # Secondary-display thumbnail swap UI: downsampled, fitted (never cropped) picture
+│   │   ├── DisplayStackLayout.swift    # Pure sizing of the display panel: fits every display between close button and tape
+│   │   └── TimelineScrollInterpreter.swift # Pure wheel/trackpad mapping to scrub steps: other-axis wheels, per-gesture axis lock
 │   ├── Timeline/
 │   │   ├── TimelineView.swift           # Main timeline scrubber
 │   │   ├── TimelineBar.swift            # Horizontal scrollable bar
@@ -128,6 +130,7 @@ UI/
 │   ├── RetraceAboutPanel.swift          # Custom About panel content and window factory used by the app menu
 │   ├── PreviewCacheMaintenance.swift # O(1) byte totals, bounded FIFO disk worker, batched cleanup, preview keys/costs
 │   ├── StillFrameImageLoader.swift     # Off-main HEIC decode for still-backed frames and StillFrameImageView
+│   ├── MemoryReclamationInstaller.swift # UI/backend handlers and timeline-hide/window-close triggers for MemoryReclamationCenter
 │   └── UIMemoryEstimators.swift         # Shared UI memory-estimation helpers for telemetry
 ├── ViewModels/
 │   ├── SimpleTimelineViewModel.swift    # Fullscreen timeline state, caching, playback, filters, OCR overlays
@@ -192,6 +195,8 @@ UI/
     ├── Timeline/TimelineCoordinatorVisibilityDecisionTests.swift # Timeline coordinator visibility generation/race policy coverage
     ├── Timeline/TimelineCopyFeedbackTests.swift # Timeline copy image/text toast feedback coverage
     ├── Timeline/TimelinePositionRecoveryHintTests.swift # Timeline reopen Cmd+Z recovery hint behavior and policy coverage
+    ├── Timeline/TimelineScrollInterpreterTests.swift # Wheel, smooth-scrolling driver and trackpad event sequences to scrub steps
+    ├── Timeline/DisplayStackLayoutTests.swift # Display panel always fits between the timeline chrome, at each display's aspect ratio
     └── Timeline/                         # Timeline XCTestCase files
 ```
 
@@ -865,7 +870,7 @@ CLI installation displays Command Conflict for unrelated command entries and dis
 
 ### Still-backed frames
 
-- `FrameVideoInfo.isStillBacked` frames (hybrid and eventStills storage) are single HEIC files. Views that mount an AVPlayer for video (`PIPThumbnailView`, `FullscreenFrameView`, the timeline's historical frame content) show `StillFrameImageView` or the decoded image instead, and copy/share/zoom paths load the image with `StillFrameImageLoader`, which decodes on a detached task, never on the main thread. Request IDs guard late results after navigation.
+- `FrameVideoInfo.isStillBacked` frames (hybrid and eventStills storage) are single HEIC files. Views that mount an AVPlayer for video (`FullscreenFrameView`, the timeline's historical frame content) show `StillFrameImageView` or the decoded image instead (`PIPThumbnailView` decodes stills and finalized videos at thumbnail size through `TapeThumbnailLoader`), and copy/share/zoom paths load the image with `StillFrameImageLoader`, which decodes on a detached task, never on the main thread. Request IDs guard late results after navigation.
 - `currentFrameMediaDisplayMode` treats only `isVideoBacked` frames as video; a still keeps the waiting-image fallback while it decodes. Load failures report an error only for non-video frames, and the developer "Open Video File" action is disabled for stills.
 - Search thumbnails need no change: rows carry `COALESCE(v.path, f.stillPath)` and the extractor dispatches `.heic`.
 - Resetting storage settings also restores `storageMode` (hybrid) and `pixelRetentionDays` (30). Settings > Storage > Screen Images changes both.
@@ -891,7 +896,13 @@ CLI installation displays Command Conflict for unrelated command entries and dis
 - `TimelineTapeThumbnailStrip` draws filmstrip tiles inside tape blocks wide enough for them. It only covers blocks in the visible window plus a quarter buffer.
 - Requests need OCR status 2 and a finalized video or a still. An actor gate allows two decodes at a time, preferring the newest waiter.
 - Videos decode through async `AVAssetImageGenerator` with cancellation; stills through ImageIO thumbnails on a utility queue. Paths resolve through `MP4SymlinkResolver`.
-- `TapeThumbnailStore` is an NSCache of 360 images or 24 MB, cleared on redaction or frame deletion.
+- `TapeThumbnailStore` is an NSCache of 360 images or 24 MB, cleared on redaction or frame deletion, and by memory reclamation while the timeline is hidden (or at critical pressure).
 - Tiles wait 160 ms before loading and use `.allowsHitTesting(false)`, so taps, drags, context menus and scroll monitors still reach the tape.
-- `TimelineWindowController.handleScrollEvent` maps a phaseless mouse wheel's vertical delta to the timeline axis only for local events. Trackpads, Magic Mouse momentum and global monitors keep their raw axis.
+- `TimelineWindowController.handleScrollEvent` maps wheel and trackpad input through `TimelineScrollInterpreter` (see the wheel input section below): over the timeline window a wheel's other axis scrubs, from local and global monitors alike.
 
+
+### Timeline wheel input, display panel and memory reclamation
+
+- Scroll events reach `TimelineWindowController.handleScrollEvent` through its local and global monitors and go through `TimelineScrollInterpreter`: other-axis wheel steps and gesture axis locking over the timeline window, carried-over gesture input ignored for a second after a live-mode open, wheel steps never ignored. A wheel step in live mode exits live mode and steps in the same event (`SimpleTimelineViewModel.handleScroll`). Events for other windows of the app pass through; `overlayOwnsScrollWheel` hands the wheel to open overlays (comment thread, filter dropdowns, tag submenu, and search popovers only while the search overlay is visible).
+- The display panel never scrolls and is not draggable: `DisplayStackLayout` fits it between the close-button row (plus the search-result navigation toast when shown) and the tape controls. Thumbnails report their decoded pixel size so still frames (no stored size) get boxes at their real aspect ratio; the update is epsilon-guarded.
+- `MemoryReclamationInstaller` registers the UI handler (tape/display thumbnails, timeline JPEG copies via `TimelineWindowController.reclaimMemory`, search thumbnails via `SearchViewModel.reclaimThumbnailMemory`) and calls `AppCoordinator.registerMemoryReclamation`. Handlers only drop references on the main actor; decoding work is never started by a pass.

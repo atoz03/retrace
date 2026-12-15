@@ -516,6 +516,20 @@ public actor DatabaseManager: DatabaseProtocol {
         Log.info("[DatabaseManager] Database closed", category: .database)
     }
 
+    /// Gives SQLite's unused page-cache and lookaside memory back to the allocator on the main connection and on
+    /// the idle read connections (`sqlite3_db_release_memory`, what `PRAGMA shrink_memory` does). The caches
+    /// refill on demand; nothing is closed. Connections are opened in serialized mode, so this is safe at any
+    /// time. Returns the number of connections released.
+    @discardableResult
+    public func releaseMemory() async -> Int {
+        var released = 0
+        if let db, sqlite3_db_release_memory(db) == SQLITE_OK {
+            released += 1
+        }
+        released += await readConnectionPool.releaseIdleConnectionMemory()
+        return released
+    }
+
     // MARK: - Audio Transcription Operations
     // ⚠️ RELEASE 2 ONLY - Audio transcription methods commented out for Release 1
 

@@ -101,7 +101,8 @@ retrace/
 │   ├── SmartSearchPlugin.swift  # Smart Search plugin pack location and same-team code-signature trust
 │   ├── AccessibilityTextQuality.swift # In-memory per-app AX text quality (sampled recall) and the AX/OCR token comparison
 │   ├── CJKSearchText.swift      # CJK bigram shadow text for indexing and bigram phrases for queries (FTS5 unicode61)
-│   ├── RecentCapturedFrameCache.swift # Bounded in-memory hand-off of just-captured frames to OCR (64 MiB, 8 frames, 90 s)
+│   ├── RecentCapturedFrameCache.swift # Bounded in-memory hand-off of just-captured frames to OCR (64 MiB, 8 frames, 90 s; the shared one expires idle frames)
+│   ├── MemoryReclamation.swift  # MemoryReclamationCenter: app-wide cache release on memory pressure, periodic/idle and app triggers
 │   ├── StillFrameCodec.swift    # HEIC still paths (stills/YYYY-MM-DD/<frameID>.heic), encode/decode, durable atomic private (0600) writes
 │   ├── DisplayIdentity.swift    # Shared UUID identity registry with collision-safe persistence
 │   ├── BGRAImageUtilities.swift # Shared BGRA conversion + patch extraction helpers
@@ -229,6 +230,7 @@ retrace/
 │       ├── CLITimeParserTests.swift # Shared natural-language time parser coverage for CLI + timeline
 │       ├── RetentionDeletionJournalTests.swift # Real-file deletion failure and retry coverage
 │       ├── StorageCapEnforcerTests.swift # Storage cap against real files and a real database, journal retry
+│       ├── MemoryReclamationTests.swift # Reclamation passes: handler order, coalescing into one follow-up, rate limits, idle escalation
 │       ├── HybridCompactionTests.swift # Hybrid capture to HEIC, export guard, compaction and its crash windows (real files, SQLite, HEVC)
 │       ├── PixelRetentionTests.swift # Pixel expiry keeping text, the cap over stills and wal/, orphan still sweep
 │       ├── AppPathsStorageVolumeTests.swift # External drive status with a real disk image, CLI refusal, RETRACE_STORAGE_ROOT
@@ -270,13 +272,14 @@ retrace/
     │   ├── CapturedURLPolicy.swift # HTTP(S)-only policy for captured browser/OCR links
     │   ├── PreviewCacheMaintenance.swift # Incremental cache totals, bounded disk worker, batched cleanup and preview identity
     │   ├── StillFrameImageLoader.swift # Off-main HEIC decode, and the image view used where video-backed frames mount an AVPlayer
+    │   ├── MemoryReclamationInstaller.swift # Registers UI and backend caches with MemoryReclamationCenter; timeline-hide and window-close triggers
     │   └── ProcessMonitorModels.swift # System Monitor snapshot/models + ranking helpers
     ├── ViewModels/              # View models (Dashboard, Search, Timeline, Feedback, Settings)
     │   └── Settings/            # Settings-specific view models and extracted helper logic
     │       └── SemanticSearchSettingsModel.swift # Shared model for the Semantic Search card: switches, downloads, index status
     ├── Views/
     │   ├── Dashboard/           # App usage analytics views and confirmed bulk segment hide/delete actions
-    │   ├── FullscreenTimeline/  # Timeline scrubbing & playback (includes PIPThumbnailView.swift and TimelineTapeThumbnailStrip.swift)
+    │   ├── FullscreenTimeline/  # Timeline scrubbing & playback (includes PIPThumbnailView.swift, TimelineTapeThumbnailStrip.swift, TimelineScrollInterpreter.swift and DisplayStackLayout.swift)
     │   ├── Search/              # Search UI (SearchView, ResultRow, FrameViewer)
     │   ├── Settings/            # Settings shell, support components, and extracted section/action files
     │   │   └── Sections/        # Concern-split settings sections, verification flows, and shared actions; includes
@@ -749,3 +752,15 @@ CLI config writes reject non-finite numeric values and validate excluded-app JSO
 - Settings: Storage has Library Drive (location, mounted or not, free space, usage against the cap, folder picker disabled while recording; a new folder applies after a restart, which the card offers) and Screen Images (storage mode with hybrid recommended, pixel retention 30 days by default, storage limit 10 GB by default; shortening either asks first). Capture has When to Capture (on activity or fixed interval, 1x or Retina 2x, typing, scroll and clipboard triggers, heartbeat 5 s to 2 min). Power has OCR Languages: `VisionOCR.supportedRecognitionLanguages` keeps only codes Vision reads (a bare `ja` becomes Vision's `ja-JP`) and the change applies after a restart. Lean builds show the Smart Search plugin card (not bundled, about 577 MB saved, plugin folder and its signature state) instead of switches that cannot work.
 - Storage estimate (`SettingsView.captureStorageEstimateRange`): kept frames per active hour from the enabled triggers (or the fixed interval), times the storage mode's measured bytes per frame (104 KB HEIC, 30 KB 6 Mbps HEVC, none for text only, and hybrid's six hot hours as HEIC), plus 4 KB of text a frame, over 8 active hours a day for pixel and text retention within 30 days, times 3 for Retina 2x, capped at the storage limit. `CaptureIntervalSettingsTests` covers it.
 - Testing: `RETRACE_SETTINGS_SUITE=io.retrace.tests.<name>` (DEBUG builds only, the prefix is required) points `AppPaths.settingsSuiteName` at a scratch preference suite, so smoke tests never touch the user's settings; combine it with `RETRACE_STORAGE_ROOT`.
+
+### Memory reclamation
+
+- Shared, App, Database and UI coordinate this. `Shared/MemoryReclamation.swift` holds `MemoryReclamationCenter` (`MemoryReclamationLevel`: `routine`, `elevated`, `critical`). Modules register handlers; a pass runs them in order on a background task (UI handlers hop to the main actor) outside the center's lock, then calls `malloc_zone_pressure_relief`. Requests during a pass coalesce into one follow-up pass at the highest level; routine passes are at most one a minute and elevated ones one per 10 s, critical ones are never rate limited.
+- Triggers: the system memory-pressure source (warning: elevated, critical: critical), a 5-minute timer with a minute of leeway (routine, or elevated once per idle period of 5 minutes without input), the timeline staying hidden for 60 s (`hiddenStateCacheExpirationSeconds`, the period in which a reopen restores it as it was left, so a quick reopen stays warm), and a titled window closing (debounced 3 s). `UI/Components/MemoryReclamationInstaller.swift` installs the handlers and triggers once, after the timeline controller is configured.
+- Handlers: `AppCoordinator.reclaimMemory` trims expired `RecentCapturedFrameCache` frames (never unexpired ones: in text-only storage they are the only pixels until OCR), releases SQLite page caches (`DatabaseManager.releaseMemory`, `SQLiteReadConnectionPool.releaseIdleConnectionMemory`) and purges video decoders when the timeline is hidden or the pressure is critical. The UI drops the timeline's in-memory JPEG frame copies, the tape and display thumbnails and search result thumbnails only when they are not on screen, unless the pressure is critical. The shared `RecentCapturedFrameCache` also arms a one-shot timer at its oldest frame's expiry, so frames do not outlive capture going quiet.
+- This is maintenance with no user action, so it adds no daily metric; elevated and critical passes log counts only.
+
+### Timeline wheel input and the display panel
+
+- `TimelineScrollInterpreter` maps scroll events to scrub steps. Over the timeline window (local monitor, or global events while the pointer is over the window) a wheel that scrolls only the other axis scrubs, and a phased gesture (trackpad, Magic Mouse, smooth-scrolling mouse drivers) locks per gesture to the axis it mostly moves along. Elsewhere only the configured axis scrubs. In live mode a wheel step exits live mode and steps at once; only gesture input that began before the timeline opened is ignored, for a second after the open. Scrolling aimed at another window of the app passes through, and overlays own the wheel only while they are on screen (`TimelineWindowController.overlayOwnsScrollWheel`). Monitor setup is idempotent.
+- The display panel (other displays at the playhead) is sized by `DisplayStackLayout`: anchored under the close button and above the tape and its controls, never scrolling or draggable; thumbnails keep each display's aspect ratio (boxes clamped between 10:3 and square) and narrow, then wrap into up to three columns, to fit. Thumbnails decode at 640 px through `TapeThumbnailLoader` (exact frame for videos); a video still being written falls back to the AVPlayer view.

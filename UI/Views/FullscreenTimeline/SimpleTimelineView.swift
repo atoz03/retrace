@@ -5,22 +5,6 @@ import Shared
 import App
 import UniformTypeIdentifiers
 
-/// Debug logging to file.
-private func debugLog(_ message: String) {
-    let line = "[\(Log.timestamp())] \(message)\n"
-    let path = "/tmp/retrace_debug.log"
-    if let data = line.data(using: .utf8) {
-        if FileManager.default.fileExists(atPath: path) {
-            if let handle = FileHandle(forWritingAtPath: path) {
-                handle.seekToEndOfFile()
-                handle.write(data)
-                handle.closeFile()
-            }
-        } else {
-            FileManager.default.createFile(atPath: path, contents: data)
-        }
-    }
-}
 private let timelineSettingsStore: UserDefaults = UserDefaults(suiteName: AppPaths.settingsSuiteName) ?? .standard
 
 /// Redesigned fullscreen timeline view with scrolling tape and fixed playhead
@@ -35,20 +19,16 @@ public struct SimpleTimelineView: View {
     @State private var appearanceRefreshTick = 0
     /// Tracks whether the live screenshot has been displayed, allowing AVPlayer to pre-mount underneath
     @State private var liveScreenshotHasAppeared = false
-    /// Persistent offset for draggable secondary display stack
-    @State private var displayStackOffset: CGSize = .zero
-    /// Active drag translation while moving secondary display stack
-    @GestureState private var displayStackDragOffset: CGSize = .zero
     /// Hover state for the floating display stack panel.
     @State private var isDisplayStackHovering = false
     /// Whether the floating display stack is collapsed to header-only mode.
     @State private var isDisplayStackMinimized = false
+    /// Height-to-width of each display's decoded thumbnail, for displays whose frames carry no pixel size.
+    @State private var decodedDisplayHeightToWidth: [UInt32: CGFloat] = [:]
     /// IDs currently allowed to run role transitions (old + new primary display).
     @State private var roleAnimatingDisplayIDs: Set<UInt32> = []
     /// Last primary display ID for animation debug logs.
     @State private var previousPrimaryDisplayIDForDebug: UInt32 = 0
-    /// Last known geometry for each display card in the floating stack.
-    @State private var previousDisplayCardFramesForDebug: [UInt32: CGRect] = [:]
     /// Monotonic counter to correlate geometry events with a specific switch interaction.
     @State private var displayAnimationSessionID: Int = 0
     /// Currently active display-role animation session.
@@ -99,12 +79,6 @@ public struct SimpleTimelineView: View {
                 containerSize: geometry.size
             )
             let displayPreviewItems = resolvedDisplayPreviewItems()
-            let displayCardsBottomPadding: CGFloat = 10
-            let displayStackLayout = displayStackLayout(
-                containerSize: geometry.size,
-                items: displayPreviewItems,
-                bottomPadding: displayCardsBottomPadding
-            )
             let shouldShowSearchHighlightControlsHint = shouldShowSearchHighlightControlsHint(
                 containerSize: geometry.size,
                 actualFrameRect: actualFrameRect
@@ -117,176 +91,10 @@ public struct SimpleTimelineView: View {
                 frameDisplay
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // Floating display switcher/pin panel (shows all displays)
+                // Floating display panel: the other displays at the playhead, fitted into the top-trailing
+                // corner between the close button and the tape.
                 if displayPreviewItems.count > 1 && !viewModel.isInLiveMode {
-                    VStack(spacing: isDisplayStackMinimized ? 0 : 10) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "line.3.horizontal")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundColor(.white.opacity(isDisplayStackHovering ? 0.96 : 0.8))
-                            Text("Displays")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundColor(.white.opacity(isDisplayStackHovering ? 0.98 : 0.85))
-                            Spacer(minLength: 0)
-                            Button(action: {
-                                withAnimation(.easeInOut(duration: 0.18)) {
-                                    isDisplayStackMinimized.toggle()
-                                }
-                            }) {
-                                Image(systemName: isDisplayStackMinimized ? "chevron.down" : "chevron.up")
-                                    .font(.caption2.weight(.bold))
-                                    .foregroundColor(.white.opacity(0.92))
-                                    .frame(width: 18, height: 18)
-                                    .background(
-                                        Circle()
-                                            .fill(Color.white.opacity(isDisplayStackHovering ? 0.16 : 0.1))
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                            .help(isDisplayStackMinimized ? "Expand displays" : "Minimize displays")
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
-                        .background(Color.white.opacity(isDisplayStackHovering ? 0.24 : 0.08))
-                        .clipShape(Capsule())
-                        .overlay(
-                            Capsule()
-                                .stroke(Color.white.opacity(isDisplayStackHovering ? 0.26 : 0.12), lineWidth: 0.8)
-                        )
-                        .animation(.easeOut(duration: 0.16), value: isDisplayStackHovering)
-                        .contentShape(Rectangle())
-                        .gesture(
-                            DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                                .updating($displayStackDragOffset) { value, state, _ in
-                                    state = value.translation
-                                }
-                                .onEnded { value in
-                                    displayStackOffset.width += value.translation.width
-                                    displayStackOffset.height += value.translation.height
-                                }
-                        )
-
-                        if !isDisplayStackMinimized {
-                            ScrollView(.vertical, showsIndicators: false) {
-                                VStack(spacing: 8) {
-                                ForEach(displayPreviewItems, id: \.displayID) { display in
-                                    let shouldRoleAnimate = roleAnimatingDisplayIDs.contains(display.displayID)
-                                    let isCurrentDisplay = display.presentationMode == .listRow
-                                    let targetHeight = isCurrentDisplay
-                                        ? displayStackLayout.currentDisplayCardHeight
-                                        : displayStackLayout.thumbnailHeight
-
-                                    ZStack {
-                                        PIPThumbnailView(
-                                            displayLabel: viewModel.displayLabel(for: display.displayID),
-                                            videoInfo: display.videoInfo,
-                                            isCurrentDisplay: display.isCurrentDisplay,
-                                            isPinnedDisplay: display.isPinnedDisplay,
-                                            onPrimaryAction: {
-                                                handleDisplayPrimaryAction(display)
-                                            }
-                                        )
-                                        .opacity(isCurrentDisplay ? 0 : 1)
-                                        .allowsHitTesting(!isCurrentDisplay)
-
-                                        CurrentDisplayRowView(
-                                            displayLabel: viewModel.displayLabel(for: display.displayID),
-                                            isPinnedDisplay: display.isPinnedDisplay,
-                                            onPrimaryAction: {
-                                                handleDisplayPrimaryAction(display)
-                                            }
-                                        )
-                                        .opacity(isCurrentDisplay ? 1 : 0)
-                                        .allowsHitTesting(isCurrentDisplay)
-                                    }
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: targetHeight)
-                                    .clipped()
-                                    .animation(
-                                        .easeInOut(duration: displayRoleAnimationDuration),
-                                        value: isCurrentDisplay
-                                    )
-                                    .transition(
-                                        shouldRoleAnimate
-                                        ? .opacity.animation(.easeInOut(duration: displayRoleAnimationDuration))
-                                        : .identity
-                                    )
-                                    .modifier(
-                                        DisplayRoleAnimationDebugProbe(
-                                            displayID: display.displayID,
-                                            mode: isCurrentDisplay ? "listRow" : "thumbnail",
-                                            shouldRoleAnimate: shouldRoleAnimate,
-                                            isPinnedDisplay: display.isPinnedDisplay,
-                                            targetHeight: targetHeight
-                                        )
-                                    )
-                                    .background(
-                                        GeometryReader { proxy in
-                                            Color.clear.preference(
-                                                key: DisplayCardFramePreferenceKey.self,
-                                                value: [display.displayID: proxy.frame(in: .global)]
-                                            )
-                                        }
-                                    )
-                                }
-                            }
-                                .animation(
-                                    roleAnimatingDisplayIDs.isEmpty
-                                        ? nil
-                                        : .easeInOut(duration: displayRoleAnimationDuration),
-                                    value: activeDisplayAnimationSessionID
-                                )
-                                .padding(.bottom, displayCardsBottomPadding)
-                                .onPreferenceChange(DisplayCardFramePreferenceKey.self) { newFrames in
-                                    logDisplayCardGeometryChanges(
-                                        newFrames: newFrames,
-                                        items: displayPreviewItems
-                                    )
-                                }
-                            }
-                            .frame(maxHeight: displayStackLayout.visibleCardsHeight)
-                            .transition(.opacity.combined(with: .move(edge: .top)))
-                        }
-                    }
-                    .frame(width: displayStackLayout.panelWidth)
-                    .padding(10)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14)
-                            .fill(Color.black.opacity(0.8))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14)
-                            .stroke(Color.white.opacity(0.12), lineWidth: 1)
-                    )
-                    .shadow(color: .black.opacity(0.45), radius: 12, x: 0, y: 4)
-                    .onHover { hovering in
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            isDisplayStackHovering = hovering
-                        }
-                        viewModel.isDisplayStackHovering = hovering
-                        if hovering {
-                            NSCursor.pointingHand.push()
-                        } else {
-                            NSCursor.pop()
-                        }
-                    }
-                    .onDisappear {
-                        viewModel.isDisplayStackHovering = false
-                        if !previousDisplayCardFramesForDebug.isEmpty {
-                            debugLog("[DisplayAnim] display stack disappeared; clearing tracked card frames")
-                            previousDisplayCardFramesForDebug.removeAll()
-                        }
-                    }
-                    .padding(.top, 100)
-                    .padding(.trailing, 50)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .offset(
-                        x: displayStackOffset.width + displayStackDragOffset.width,
-                        y: displayStackOffset.height + displayStackDragOffset.height
-                    )
-                    .allowsHitTesting(!viewModel.areControlsHidden)
-                    .opacity(viewModel.areControlsHidden ? 0.5 : 1)
+                    displayStackPanel(items: displayPreviewItems, containerSize: geometry.size)
                 }
                 // Search-result highlights should sit above the frame, but below timeline controls/tape.
                 searchHighlightOverlay(containerSize: geometry.size, actualFrameRect: actualFrameRect)
@@ -822,41 +630,170 @@ public struct SimpleTimelineView: View {
         }
     }
 
-    private struct DisplayStackLayout {
-        let panelWidth: CGFloat
-        let visibleCardsHeight: CGFloat
-        let thumbnailHeight: CGFloat
-        let currentDisplayCardHeight: CGFloat
+    // MARK: - Display Stack
+
+    /// The floating display panel: a header, the display on screen as a compact row, and every other display as
+    /// a thumbnail at its own aspect ratio. `DisplayStackLayout` sizes it to fit below the close button and above
+    /// the tape and its controls; it neither scrolls nor moves.
+    @ViewBuilder
+    private func displayStackPanel(items: [DisplayPreviewItem], containerSize: CGSize) -> some View {
+        let scale = TimelineScaleFactor.current
+        let metrics = DisplayStackLayout.Metrics.timeline(scale: scale)
+        let topInset = displayStackTopInset(scale: scale)
+        let bottomInset = Self.displayStackBottomInset
+        let trailingInset = CGFloat.spacingL
+        let currentItem = items.first(where: { $0.presentationMode == .listRow })
+        let thumbnailItems = items.filter { $0.presentationMode == .thumbnail }
+        let layout = DisplayStackLayout.make(
+            available: CGSize(
+                width: max(0, containerSize.width - trailingInset - .spacingL),
+                height: max(0, containerSize.height - topInset - bottomInset)
+            ),
+            thumbnailHeightToWidth: thumbnailItems.map { displayBoxHeightToWidth(for: $0) },
+            showsCurrentRow: currentItem != nil,
+            metrics: metrics
+        )
+        let rows = layout.rowRanges(count: thumbnailItems.count)
+
+        VStack(alignment: .leading, spacing: metrics.spacing) {
+            displayStackHeader(height: metrics.headerHeight)
+
+            if !isDisplayStackMinimized {
+                if let currentItem {
+                    CurrentDisplayRowView(
+                        displayLabel: viewModel.displayLabel(for: currentItem.displayID),
+                        isPinnedDisplay: currentItem.isPinnedDisplay,
+                        onPrimaryAction: {
+                            handleDisplayPrimaryAction(currentItem)
+                        }
+                    )
+                    .frame(height: metrics.currentRowHeight)
+                    .transition(.opacity)
+                }
+
+                ForEach(Array(rows.enumerated()), id: \.offset) { row in
+                    let rowHeight = layout.rowHeights.indices.contains(row.offset)
+                        ? layout.rowHeights[row.offset]
+                        : layout.thumbnailWidth * DisplayStackLayout.defaultHeightToWidth
+                    HStack(alignment: .top, spacing: metrics.spacing) {
+                        ForEach(thumbnailItems[row.element], id: \.displayID) { display in
+                            PIPThumbnailView(
+                                displayLabel: viewModel.displayLabel(for: display.displayID),
+                                videoInfo: display.videoInfo,
+                                isCurrentDisplay: false,
+                                isPinnedDisplay: display.isPinnedDisplay,
+                                onPrimaryAction: {
+                                    handleDisplayPrimaryAction(display)
+                                },
+                                onPixelSize: { size in
+                                    recordDisplayThumbnailPixelSize(size, for: display.displayID)
+                                }
+                            )
+                            .frame(width: layout.thumbnailWidth, height: rowHeight)
+                            .transition(.opacity)
+                        }
+                    }
+                }
+            }
+        }
+        .frame(width: max(0, layout.panelSize.width - metrics.padding * 2), alignment: .topLeading)
+        .padding(metrics.padding)
+        .background(
+            RoundedRectangle(cornerRadius: 14)
+                .fill(Color.black.opacity(0.8))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .stroke(Color.white.opacity(0.12), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.45), radius: 12, x: 0, y: 4)
+        .animation(.easeInOut(duration: displayRoleAnimationDuration), value: viewModel.primaryDisplayID)
+        .animation(.easeInOut(duration: 0.18), value: layout)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.16)) {
+                isDisplayStackHovering = hovering
+            }
+        }
+        .onDisappear {
+            isDisplayStackHovering = false
+        }
+        .padding(.top, topInset)
+        .padding(.trailing, trailingInset)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        .animation(.easeOut(duration: 0.18), value: topInset)
+        .allowsHitTesting(!viewModel.areControlsHidden)
+        .opacity(viewModel.areControlsHidden ? 0.5 : 1)
     }
 
-    private func displayStackLayout(
-        containerSize: CGSize,
-        items: [DisplayPreviewItem],
-        bottomPadding: CGFloat
-    ) -> DisplayStackLayout {
-        let panelWidth = max(220, containerSize.width * 0.16)
-        let thumbnailWidth = panelWidth - 20
-        let thumbnailHeight = thumbnailWidth * (10.0 / 16.0)
-        // Keep this in sync with CurrentDisplayRowView's larger stacked card.
-        let currentDisplayCardHeight: CGFloat = 96
-        let verticalSlack: CGFloat = 18
-        let thumbnailCount = items.filter { $0.presentationMode == .thumbnail }.count
-        let currentCardCount = items.count - thumbnailCount
-        let contentHeight =
-            (CGFloat(thumbnailCount) * thumbnailHeight) +
-            (CGFloat(currentCardCount) * currentDisplayCardHeight) +
-            (CGFloat(max(0, items.count - 1)) * 8) +
-            bottomPadding
-
-        // For small stacks (1 current + 1 secondary), allow a taller panel so both cards fit.
-        let maxHeightFraction: CGFloat = items.count <= 2 ? 0.72 : 0.52
-        let visibleCardsHeight = min(contentHeight + verticalSlack, containerSize.height * maxHeightFraction)
-        return DisplayStackLayout(
-            panelWidth: panelWidth,
-            visibleCardsHeight: visibleCardsHeight,
-            thumbnailHeight: thumbnailHeight,
-            currentDisplayCardHeight: currentDisplayCardHeight
+    private func displayStackHeader(height: CGFloat) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "display.2")
+                .font(.caption2.weight(.semibold))
+                .foregroundColor(.white.opacity(isDisplayStackHovering ? 0.96 : 0.8))
+            Text("Displays")
+                .font(.caption2.weight(.semibold))
+                .foregroundColor(.white.opacity(isDisplayStackHovering ? 0.98 : 0.85))
+            Spacer(minLength: 0)
+            Button(action: {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    isDisplayStackMinimized.toggle()
+                }
+            }) {
+                Image(systemName: isDisplayStackMinimized ? "chevron.down" : "chevron.up")
+                    .font(.caption2.weight(.bold))
+                    .foregroundColor(.white.opacity(0.92))
+                    .frame(width: 18, height: 18)
+                    .background(
+                        Circle()
+                            .fill(Color.white.opacity(isDisplayStackHovering ? 0.16 : 0.1))
+                    )
+            }
+            .buttonStyle(.plain)
+            .help(isDisplayStackMinimized ? "Expand displays" : "Minimize displays")
+        }
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .leading)
+        .background(Color.white.opacity(isDisplayStackHovering ? 0.14 : 0.08))
+        .clipShape(Capsule())
+        .overlay(
+            Capsule()
+                .stroke(Color.white.opacity(isDisplayStackHovering ? 0.2 : 0.12), lineWidth: 0.8)
         )
+        .animation(.easeOut(duration: 0.16), value: isDisplayStackHovering)
+    }
+
+    /// Room kept clear above the panel: the close button row, and the search-result navigation toast under it
+    /// while that is shown.
+    private func displayStackTopInset(scale: CGFloat) -> CGFloat {
+        let closeRowBottom = CGFloat.spacingL + 12 + 44 * scale
+        let toastReserve: CGFloat = viewModel.searchResultHighlightNavigationState == nil ? 0 : 52 * scale
+        return closeRowBottom + toastReserve + 12 * scale
+    }
+
+    /// Room kept clear below the panel: the tape and the playback controls above it (the controls are centered
+    /// `controlsYOffset` above the tape's top edge).
+    static var displayStackBottomInset: CGFloat {
+        TimelineScaleFactor.tapeBottomPadding
+            + TimelineScaleFactor.tapeHeight
+            + abs(TimelineScaleFactor.controlsYOffset)
+            + TimelineScaleFactor.controlButtonSize / 2
+            + 16 * TimelineScaleFactor.current
+    }
+
+    /// The display's box shape: the stored pixel size of its frame, else the decoded thumbnail's, else 16:10.
+    private func displayBoxHeightToWidth(for item: DisplayPreviewItem) -> CGFloat {
+        if let info = item.videoInfo, let width = info.width, let height = info.height, width > 0, height > 0 {
+            return DisplayStackLayout.heightToWidth(width: width, height: height)
+        }
+        return decodedDisplayHeightToWidth[item.displayID] ?? DisplayStackLayout.defaultHeightToWidth
+    }
+
+    private func recordDisplayThumbnailPixelSize(_ size: CGSize, for displayID: UInt32) {
+        guard size.width > 0, size.height > 0 else { return }
+        let value = DisplayStackLayout.clampedHeightToWidth(size.height / size.width)
+        // Only a real change re-lays the panel out (no layout feedback loop).
+        if let current = decodedDisplayHeightToWidth[displayID], abs(current - value) < 0.01 { return }
+        decodedDisplayHeightToWidth[displayID] = value
     }
 
     private var isAwaitingLiveScreenshot: Bool {
@@ -1691,94 +1628,7 @@ public struct SimpleTimelineView: View {
     }
 
     private func logDisplayAnimationDebug(_ message: String) {
-        let line = "[DisplayAnim] \(message)"
-        Log.info(line, category: .ui)
-        debugLog(line)
-    }
-
-    private func logDisplayCardGeometryChanges(
-        newFrames: [UInt32: CGRect],
-        items: [DisplayPreviewItem]
-    ) {
-        let modeByDisplayID: [UInt32: String] = Dictionary(
-            uniqueKeysWithValues: items.map { item in
-                (
-                    item.displayID,
-                    item.presentationMode == .listRow ? "listRow" : "thumbnail"
-                )
-            }
-        )
-
-        for displayID in newFrames.keys.sorted() {
-            guard let newRect = newFrames[displayID] else { continue }
-            let mode = modeByDisplayID[displayID] ?? "unknown"
-
-            if let oldRect = previousDisplayCardFramesForDebug[displayID] {
-                if rectsApproximatelyEqual(oldRect, newRect) {
-                    continue
-                }
-
-                let motionSummary = describeGeometryMotion(from: oldRect, to: newRect)
-                let transition: String
-                if roleAnimatingDisplayIDs.contains(displayID) {
-                    transition = "fade+height"
-                } else if !roleAnimatingDisplayIDs.isEmpty {
-                    transition = "reflow"
-                } else {
-                    transition = "layout-static"
-                }
-                debugLog(
-                    "[DisplayAnim][session=\(displayAnimationSessionID)] card=\(displayID) mode=\(mode) frame=\(formatRect(oldRect))->\(formatRect(newRect)) motion=\(motionSummary) transition=\(transition)"
-                )
-            } else {
-                debugLog(
-                    "[DisplayAnim][session=\(displayAnimationSessionID)] card=\(displayID) mode=\(mode) appeared frame=\(formatRect(newRect)) transition=\(roleAnimatingDisplayIDs.contains(displayID) ? "fade+height" : "none")"
-                )
-            }
-        }
-
-        let removedDisplayIDs = Set(previousDisplayCardFramesForDebug.keys).subtracting(newFrames.keys)
-        for displayID in removedDisplayIDs.sorted() {
-            debugLog("[DisplayAnim][session=\(displayAnimationSessionID)] card=\(displayID) removed from display stack")
-        }
-
-        previousDisplayCardFramesForDebug = newFrames
-    }
-
-    private func rectsApproximatelyEqual(_ lhs: CGRect, _ rhs: CGRect, epsilon: CGFloat = 0.5) -> Bool {
-        abs(lhs.minX - rhs.minX) < epsilon &&
-        abs(lhs.minY - rhs.minY) < epsilon &&
-        abs(lhs.width - rhs.width) < epsilon &&
-        abs(lhs.height - rhs.height) < epsilon
-    }
-
-    private func describeGeometryMotion(from oldRect: CGRect, to newRect: CGRect) -> String {
-        let dx = newRect.midX - oldRect.midX
-        let dy = newRect.midY - oldRect.midY
-        let dw = newRect.width - oldRect.width
-        let dh = newRect.height - oldRect.height
-
-        let translated = abs(dx) > 0.5 || abs(dy) > 0.5
-        let resized = abs(dw) > 0.5 || abs(dh) > 0.5
-
-        if translated && resized {
-            return "translate(dx=\(formatNumber(dx)), dy=\(formatNumber(dy))); resize(dw=\(formatNumber(dw)), dh=\(formatNumber(dh)))"
-        }
-        if translated {
-            return "translate(dx=\(formatNumber(dx)), dy=\(formatNumber(dy)))"
-        }
-        if resized {
-            return "resize(dw=\(formatNumber(dw)), dh=\(formatNumber(dh)))"
-        }
-        return "fade-only (no geometry delta)"
-    }
-
-    private func formatRect(_ rect: CGRect) -> String {
-        "x=\(formatNumber(rect.minX)),y=\(formatNumber(rect.minY)),w=\(formatNumber(rect.width)),h=\(formatNumber(rect.height))"
-    }
-
-    private func formatNumber(_ value: CGFloat) -> String {
-        String(format: "%.1f", value)
+        Log.debug("[DisplayAnim] \(message)", category: .ui)
     }
 
     private func displayRoleExpandTransition(
@@ -1914,50 +1764,6 @@ private struct VerticalScaleTransitionModifier: ViewModifier {
         content
             .scaleEffect(x: 1, y: scaleY, anchor: anchor)
             .clipped()
-    }
-}
-
-private struct DisplayCardFramePreferenceKey: PreferenceKey {
-    static var defaultValue: [UInt32: CGRect] = [:]
-
-    static func reduce(value: inout [UInt32: CGRect], nextValue: () -> [UInt32: CGRect]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
-    }
-}
-
-/// Lightweight per-card probe for display stack role animation debugging.
-private struct DisplayRoleAnimationDebugProbe: ViewModifier {
-    let displayID: UInt32
-    let mode: String
-    let shouldRoleAnimate: Bool
-    let isPinnedDisplay: Bool
-    let targetHeight: CGFloat
-
-    func body(content: Content) -> some View {
-        content
-            .onAppear {
-                debugLog(
-                    "[DisplayAnim] card=\(displayID) mode=\(mode) appeared pinned=\(isPinnedDisplay) targetHeight=\(String(format: "%.1f", targetHeight)) transition=\(shouldRoleAnimate ? "fade+height" : "none")"
-                )
-            }
-            .onDisappear {
-                debugLog("[DisplayAnim] card=\(displayID) mode=\(mode) disappeared")
-            }
-            .onChange(of: mode) { newMode in
-                let intendedTransition = shouldRoleAnimate ? "fade+height" : "none"
-                debugLog("[DisplayAnim] card=\(displayID) mode changed -> \(newMode) intendedTransition=\(intendedTransition)")
-            }
-            .onChange(of: shouldRoleAnimate) { newValue in
-                debugLog("[DisplayAnim] card=\(displayID) mode=\(mode) shouldRoleAnimate=\(newValue)")
-            }
-            .onChange(of: isPinnedDisplay) { newValue in
-                debugLog("[DisplayAnim] card=\(displayID) mode=\(mode) pinned=\(newValue)")
-            }
-            .onChange(of: targetHeight) { newValue in
-                debugLog(
-                    "[DisplayAnim] card=\(displayID) mode=\(mode) targetHeight changed -> \(String(format: "%.1f", newValue))"
-                )
-            }
     }
 }
 
@@ -2130,53 +1936,64 @@ private struct CurrentDisplayRowView: View {
 
     @State private var isRowHovering = false
     @State private var isPinButtonHovering = false
-    @State private var isPinnedBadgeHovering = false
 
     private var primaryActionLabel: String {
-        isPinnedDisplay ? "Unpin" : "Pin"
+        isPinnedDisplay ? "Unpin display" : "Pin display"
     }
 
     private var primaryActionIcon: String {
         isPinnedDisplay ? "pin.slash.fill" : "pin.fill"
     }
 
-    private func handlePrimaryAction() {
-        // Clicking pin/unpin should immediately restore normal card content
-        // instead of waiting for a new hover event.
-        isRowHovering = false
-        isPinButtonHovering = false
-        onPrimaryAction()
-    }
-
     var body: some View {
-        ZStack {
-            VStack(spacing: 8) {
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(Color.black.opacity(0.48))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .stroke(Color.white.opacity(0.24), lineWidth: 0.8)
-                    )
-                    .overlay(
-                        Image(systemName: "display")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundColor(.white.opacity(0.72))
-                    )
-                    .frame(width: 66, height: 40)
+        HStack(spacing: 8) {
+            Image(systemName: "display")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(.white.opacity(0.75))
 
-                Text(displayLabel)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.95))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
+            Text(displayLabel)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(.white.opacity(0.95))
+                .lineLimit(1)
+                .truncationMode(.tail)
 
+            Spacer(minLength: 4)
+
+            if isPinnedDisplay || isRowHovering {
+                // Pinned: a button that unpins. Otherwise, on hover: a button that pins the display on screen.
+                Button(action: {
+                    isRowHovering = false
+                    isPinButtonHovering = false
+                    onPrimaryAction()
+                }) {
+                    Image(systemName: isPinnedDisplay && !isPinButtonHovering ? "pin.fill" : primaryActionIcon)
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(.white.opacity(0.95))
+                        .frame(width: 24, height: 24)
+                        .background(
+                            Circle()
+                                .fill(Color.black.opacity(isPinButtonHovering ? 0.62 : 0.45))
+                                .overlay(
+                                    Circle()
+                                        .stroke(Color.white.opacity(isPinButtonHovering ? 0.3 : 0.2), lineWidth: 0.8)
+                                )
+                        )
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering in
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        isPinButtonHovering = hovering
+                    }
+                }
+                .help(L10n(primaryActionLabel))
+                .accessibilityLabel(L10n(primaryActionLabel))
+                .transition(.opacity)
+            } else {
                 Label("Current", systemImage: "eye.fill")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.95))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.9))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
                     .background(
                         Capsule()
                             .fill(Color.black.opacity(0.45))
@@ -2187,77 +2004,21 @@ private struct CurrentDisplayRowView: View {
                     )
                     .transition(.opacity)
             }
-            .opacity((isRowHovering && !isPinnedDisplay) ? 0 : 1)
-
-            if isRowHovering {
-                if !isPinnedDisplay {
-                DisplayPinActionButton(
-                    label: primaryActionLabel,
-                    systemImage: primaryActionIcon,
-                    isHovering: isPinButtonHovering,
-                    action: handlePrimaryAction
-                )
-                .onHover { hovering in
-                    isPinButtonHovering = hovering
-                }
-                .transition(.opacity)
-                }
-            }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 12)
-        .frame(maxWidth: .infinity, minHeight: 96)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 8)
-                .fill(Color.white.opacity(0.08))
+                .fill(Color.white.opacity(isRowHovering ? 0.12 : 0.08))
                 .overlay(
                     RoundedRectangle(cornerRadius: 8)
                         .stroke(Color.white.opacity(0.15), lineWidth: 0.8)
                 )
         )
-        .overlay(alignment: .topTrailing) {
-            if isPinnedDisplay {
-                Button(action: handlePrimaryAction) {
-                    Image(systemName: "pin.fill")
-                        .font(.system(size: 18, weight: .bold))
-                        .foregroundColor(.white.opacity(0.95))
-                        .padding(9)
-                        .background(
-                            Circle()
-                                .fill(Color.black.opacity(isPinnedBadgeHovering ? 0.62 : 0.45))
-                                .overlay(
-                                    Circle()
-                                        .stroke(Color.white.opacity(isPinnedBadgeHovering ? 0.3 : 0.2), lineWidth: 0.8)
-                                )
-                        )
-                        .scaleEffect(isPinnedBadgeHovering ? 1.08 : 1.0)
-                        .shadow(
-                            color: .black.opacity(isPinnedBadgeHovering ? 0.45 : 0.28),
-                            radius: isPinnedBadgeHovering ? 10 : 5,
-                            x: 0,
-                            y: isPinnedBadgeHovering ? 6 : 3
-                        )
-                        .offset(y: isPinnedBadgeHovering ? -2 : 0)
-                        .padding(8)
-                }
-                .buttonStyle(.plain)
-                .onHover { hovering in
-                    withAnimation(.easeOut(duration: 0.14)) {
-                        isPinnedBadgeHovering = hovering
-                    }
-                    if hovering {
-                        NSCursor.pointingHand.push()
-                    } else {
-                        NSCursor.pop()
-                    }
-                }
-                .help("Unpin display")
-            }
-        }
         .contentShape(Rectangle())
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.16)) {
-                isRowHovering = hovering && !isPinnedDisplay
+                isRowHovering = hovering
                 if !hovering {
                     isPinButtonHovering = false
                 }

@@ -238,6 +238,32 @@ final class RecentCapturedFrameCacheTests: XCTestCase {
         XCTAssertEqual(cache.byteCount, 0)
     }
 
+    func testTrimExpiredReleasesOnlyExpiredFrames() {
+        let cache = RecentCapturedFrameCache(byteBudget: 1_000, countLimit: 10, maximumAge: 30, reportsMemory: false)
+        let start = Date()
+        cache.insert(frame(bytes: 100, ocrBytes: 50), frameID: 1, now: start)
+        cache.insert(frame(bytes: 200), frameID: 2, now: start.addingTimeInterval(20))
+        XCTAssertEqual(cache.trimExpired(now: start.addingTimeInterval(25)), 0, "Nothing has expired yet")
+        XCTAssertEqual(cache.trimExpired(now: start.addingTimeInterval(31)), 150)
+        XCTAssertEqual(cache.count, 1)
+        XCTAssertEqual(cache.byteCount, 200)
+        XCTAssertNotNil(cache.take(frameID: 2, now: start.addingTimeInterval(31)), "Unexpired frames stay for OCR")
+    }
+
+    func testSharedStyleCacheDropsExpiredFramesWithoutFurtherCalls() {
+        let cache = RecentCapturedFrameCache(
+            byteBudget: 1_000, countLimit: 10, maximumAge: 0.2, reportsMemory: false, expiresIdleFrames: true
+        )
+        cache.insert(frame(bytes: 100), frameID: 1)
+        XCTAssertEqual(cache.count, 1)
+        let deadline = Date().addingTimeInterval(5)
+        while cache.count > 0, Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        XCTAssertEqual(cache.count, 0, "The expiry timer releases the frame once it is older than the maximum age")
+        XCTAssertEqual(cache.byteCount, 0)
+    }
+
     func testFramesExpireAndCanBeCleared() {
         let cache = RecentCapturedFrameCache(byteBudget: 1_000, countLimit: 10, maximumAge: 30, reportsMemory: false)
         let start = Date()

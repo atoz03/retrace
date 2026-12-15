@@ -791,6 +791,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // Configure the timeline window controller
             TimelineWindowController.shared.configure(coordinator: wrapper.coordinator)
 
+            // Give rebuildable memory back on memory pressure, when the timeline or a window closes, and periodically.
+            MemoryReclamationInstaller.install(coordinator: wrapper.coordinator)
+
             // Configure the dashboard window controller
             DashboardWindowController.shared.configure(coordinator: wrapper.coordinator)
 
