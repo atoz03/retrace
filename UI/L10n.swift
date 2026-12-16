@@ -54,3 +54,26 @@ enum L10nBundle {
         lock.unlock()
     }
 }
+
+extension Bundle {
+    /// Safely resolves the SwiftPM `Retrace_Retrace.bundle` resource bundle without triggering
+    /// SwiftPM's generated `Bundle.module` `fatalError` when packaged under `Contents/Resources/`.
+    static let retraceModuleResourceBundle: Bundle? = {
+        let bundleName = "Retrace_Retrace.bundle"
+        let candidates: [URL?] = [
+            Bundle.main.resourceURL?.appendingPathComponent(bundleName),
+            Bundle.main.bundleURL.appendingPathComponent(bundleName),
+        ]
+        for case let url? in candidates {
+            if let bundle = Bundle(url: url) {
+                return bundle
+            }
+        }
+        #if SWIFT_PACKAGE
+        if Bundle.main.bundleURL.pathExtension != "app" {
+            return Bundle.module
+        }
+        #endif
+        return nil
+    }()
+}

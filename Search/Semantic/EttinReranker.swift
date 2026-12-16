@@ -6,9 +6,26 @@ import Shared
 public final class EttinReranker: TextReranking, @unchecked Sendable {
     private let helper: EmbeddingHelperClient
 
-    private static var resourceBundle: Bundle {
+    private static let resourceBundle: Bundle = resolveResourceBundle()
+
+    private static func resolveResourceBundle() -> Bundle {
+        let bundleName = "Retrace_Search.bundle"
+        let candidates: [URL?] = [
+            Bundle.main.resourceURL?.appendingPathComponent(bundleName),
+            Bundle.main.bundleURL.appendingPathComponent(bundleName),
+            Bundle(for: BundleMarker.self).resourceURL?.appendingPathComponent(bundleName),
+            Bundle(for: BundleMarker.self).bundleURL.appendingPathComponent(bundleName),
+        ]
+        for case let url? in candidates {
+            if let bundle = Bundle(url: url) {
+                return bundle
+            }
+        }
         #if SWIFT_PACKAGE
-        return Bundle.module
+        if Bundle.main.bundleURL.pathExtension != "app" {
+            return Bundle.module
+        }
+        return Bundle.main
         #else
         return Bundle(for: BundleMarker.self)
         #endif
@@ -48,11 +65,7 @@ public final class EttinReranker: TextReranking, @unchecked Sendable {
     }
 
     public init(pythonURL: URL, modelPath: String, requestTimeout: TimeInterval = 10) throws {
-        #if SWIFT_PACKAGE
-        let bundle = Bundle.module
-        #else
-        let bundle = Bundle(for: BundleMarker.self)
-        #endif
+        let bundle = Self.resourceBundle
         guard let script = bundle.url(forResource: "ettin_helper", withExtension: "py", subdirectory: "Reranker")
                 ?? bundle.url(forResource: "ettin_helper", withExtension: "py") else {
             throw EmbeddingHelperError.helperNotFound
